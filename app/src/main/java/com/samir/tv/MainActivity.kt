@@ -7,13 +7,15 @@ import android.os.Bundle
 import android.graphics.Color
 import android.net.Uri
 import android.view.Gravity
-import android.view.View
 import android.widget.*
 import android.text.InputType
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.UnknownHostException
+import java.net.SocketTimeoutException
+import java.io.IOException
 
 data class Channel(
     val name: String,
@@ -28,17 +30,17 @@ class MainActivity : Activity() {
     private lateinit var channelList: LinearLayout
     private lateinit var playerView: PlayerView
     private lateinit var status: TextView
+    private lateinit var errorText: TextView
     private var player: ExoPlayer? = null
     private var channels = mutableListOf<Channel>()
     private var selectedCategory = "All Channels"
+
     private val prefs by lazy {
         getSharedPreferences("samir_tv", MODE_PRIVATE)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(13, 18, 30)
-        window.navigationBarColor = Color.BLACK
 
         player = ExoPlayer.Builder(this).build()
         createInterface()
@@ -76,6 +78,14 @@ class MainActivity : Activity() {
         }
         root.addView(status)
 
+        errorText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(255, 120, 120))
+            setPadding(8, 8, 8, 8)
+            visibility = android.view.View.GONE
+        }
+        root.addView(errorText)
+
         playerView = PlayerView(this).apply {
             player = this@MainActivity.player
             useController = true
@@ -103,7 +113,7 @@ class MainActivity : Activity() {
 
         root.addView(
             channelsScroll,
-            LinearLayout.LayoutParams( 
+            LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
         )
@@ -126,28 +136,19 @@ class MainActivity : Activity() {
             setText(prefs.getString("playlist_url", ""))
         }
 
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(30, 10, 30, 10)
-            addView(input)
-        }
-
         AlertDialog.Builder(this)
             .setTitle("Connect IPTV Server")
             .setMessage("Enter your M3U playlist link")
-            .setView(container)
-            .setCancelable(false)
+            .setView(input)
             .setPositiveButton("Connect") { _, _ ->
                 val address = input.text.toString().trim()
+
                 if (address.startsWith("http://") ||
                     address.startsWith("https://")) {
                     prefs.edit().putString("playlist_url", address).apply()
                     loadPlaylist(address)
                 } else {
-                    Toast.makeText(
-                        this, "Please enter a valid URL",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    showError("Invalid URL. Enter a valid HTTP or HTTPS link.")
                     showServerDialog()
                 }
             }
@@ -155,50 +156,81 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showError(message: String) {
+        errorText.text = "ERROR DETAILS:\n$message"
+        errorText.visibility = android.view.View.VISIBLE
+        status.text = "Connection failed"
+    }
+
     private fun loadPlaylist(address: String) {
-        status.text = "Loading channels..."
+        status.text = "Connecting to server..."
+        errorText.visibility = android.view.View.GONE
 
         Thread {
+            var connection: HttpURLConnection? = null
+
             try {
-                val connection = URL(address).openConnection()
+                connection = URL(address).openConnection()
                     as HttpURLConnection
+
                 connection.connectTimeout = 15000
                 connection.readTimeout = 20000
+                connection.requestMethod = "GET"
                 connection.setRequestProperty(
                     "User-Agent", "SAMIR-TV/1.0"
                 )
+
+                val responseCode = connection.responseCode
+
+                if (responseCode !in 200..299) {
+                    throw IOException(
+                        "HTTP $responseCode: ${connection.responseMessage}"
+                    )
+                }
 
                 val content = connection.inputStream
                     .bufferedReader()
                     .use { it.readText() }
 
-                connection.disconnect()
-
                 val result = parsePlaylist(content)
 
                 runOnUiThread {
                     channels = result
+
                     if (channels.isEmpty()) {
-                        status.text = "No channels found in playlist"
-                        Toast.makeText(
-                            this, "The playlist is empty or invalid",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        showError(
+                            "Server responded successfully, but no channels " +
+                            "were found. The playlist may not be valid M3U."
+                        )
                     } else {
+                        errorText.visibility = android.view.View.GONE
                         status.text =
                             "Connected: ${channels.size} channels"
                         renderChannels()
                     }
                 }
+
             } catch (e: Exception) {
-                runOnUiThread {
-                    status.text = "Connection failed"
-                    Toast.makeText(
-                        this,
-                        "Could not load playlist: ${e.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                val detail = when (e) {
+                    is UnknownHostException ->
+                        "UnknownHostException: Cannot find server address."
+
+                    is SocketTimeoutException ->
+                        "SocketTimeoutException: Server took too long to respond."
+
+                    is IOException ->
+                        "IOException: ${e.message}"
+
+                    else ->
+                        "${e.javaClass.simpleName}: ${e.message}"
                 }
+
+                runOnUiThread {
+                    showError(detail)
+                }
+
+            } finally {
+                connection?.disconnect()
             }
         }.start()
     }
@@ -222,6 +254,7 @@ class MainActivity : Activity() {
                     .find(value)?.groupValues?.get(1) ?: "Other"
 
                 if (category.isBlank()) category = "Other"
+
             } else if (
                 value.startsWith("http://") ||
                 value.startsWith("https://")
@@ -229,6 +262,7 @@ class MainActivity : Activity() {
                 if (name.isNotBlank()) {
                     result.add(Channel(name, logo, category, value))
                 }
+
                 name = ""
                 logo = ""
                 category = "Other"
@@ -244,7 +278,7 @@ class MainActivity : Activity() {
         val categories = listOf("All Channels") +
             channels.map { it.category }.distinct()
 
-        val categoryBar = (root.getChildAt(3) as HorizontalScrollView)
+        val categoryBar = (root.getChildAt(4) as HorizontalScrollView)
             .getChildAt(0) as LinearLayout
 
         categoryBar.removeAllViews()
@@ -293,21 +327,14 @@ class MainActivity : Activity() {
     }
 
     private fun playChannel(channel: Channel) {
-        try {
-            player?.setMediaItem(
-                androidx.media3.common.MediaItem.fromUri(
-                    Uri.parse(channel.url)
-                )
+        player?.setMediaItem(
+            androidx.media3.common.MediaItem.fromUri(
+                Uri.parse(channel.url)
             )
-            player?.prepare()
-            player?.play()
-            status.text = "Playing: ${channel.name}"
-        } catch (e: Exception) {
-            Toast.makeText(
-                this, "Cannot play this channel",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
+        )
+        player?.prepare()
+        player?.play()
+        status.text = "Playing: ${channel.name}"
     }
 
     override fun onDestroy() {
