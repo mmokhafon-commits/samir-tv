@@ -1,5 +1,4 @@
 
-<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -15,10 +14,11 @@
     <application
         android:allowBackup="true"
         android:label="SAMIR TV"
+        android:icon="@android:drawable/sym_def_app_icon"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.samir.tv.MainActivity"
             android:exported="true">
 
             <intent-filter>
@@ -32,6 +32,7 @@
             </intent-filter>
 
         </activity>
+
     </application>
 
 </manifest>
