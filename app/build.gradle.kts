@@ -1,4 +1,3 @@
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.samir.tv"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.samir.tv"
@@ -29,15 +28,7 @@ android {
 dependencies {
     val media3Version = "1.11.1"
 
-    implementation(
-        "androidx.media3:media3-exoplayer:$media3Version"
-    )
-
-    implementation(
-        "androidx.media3:media3-exoplayer-hls:$media3Version"
-    )
-
-    implementation(
-        "androidx.media3:media3-ui:$media3Version"
-    )
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
 }
