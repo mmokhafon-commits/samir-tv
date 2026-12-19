@@ -5,12 +5,14 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import android.text.InputType
+import android.graphics.drawable.GradientDrawable
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.MediaItem
@@ -31,33 +33,54 @@ data class Channel(
 class MainActivity : Activity() {
 
     private lateinit var root: LinearLayout
-    private lateinit var channelList: ListView
     private lateinit var categoryBar: LinearLayout
+    private lateinit var channelList: ListView
     private lateinit var playerView: PlayerView
     private lateinit var status: TextView
-    private lateinit var errorText: TextView
     private lateinit var stats: TextView
+    private lateinit var errorText: TextView
+    private lateinit var searchBox: EditText
     private lateinit var channelAdapter: ChannelAdapter
 
     private var player: ExoPlayer? = null
     private var channels = mutableListOf<Channel>()
     private var channelsForDisplay = mutableListOf<Channel>()
+
     private var selectedCategory = "All Channels"
     private var searchQuery = ""
+    private var wideLayout = false
+
+    private val bg = Color.rgb(10, 15, 27)
+    private val panel = Color.rgb(19, 28, 45)
+    private val itemColor = Color.rgb(29, 42, 63)
+    private val blue = Color.rgb(0, 145, 255)
+    private val white = Color.WHITE
+    private val muted = Color.rgb(155, 172, 195)
 
     private val prefs by lazy {
         getSharedPreferences("samir_tv", MODE_PRIVATE)
     }
 
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        wideLayout =
+            resources.configuration.screenWidthDp >= 600 ||
+            resources.configuration.screenWidthDp >
+            resources.configuration.screenHeightDp
 
         player = ExoPlayer.Builder(this).build()
 
         player?.addListener(object : Player.Listener {
+
             override fun onPlayerError(error: PlaybackException) {
                 runOnUiThread {
-                    showError("Playback: ${error.errorCodeName}\n${error.message}")
+                    showError(
+                        "${error.errorCodeName}\n${error.message}"
+                    )
                 }
             }
 
@@ -65,13 +88,13 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     when (state) {
                         Player.STATE_BUFFERING ->
-                            status.text = "Buffering..."
+                            status.text = "BUFFERING..."
 
                         Player.STATE_READY ->
-                            status.text = "Video ready"
+                            status.text = "NOW PLAYING"
 
                         Player.STATE_ENDED ->
-                            status.text = "Playback ended"
+                            status.text = "PLAYBACK ENDED"
                     }
                 }
             }
@@ -88,111 +111,290 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun rounded(color: Int, radius: Int = 12): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
+        }
+    }
+
     private fun createInterface() {
+
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(12, 12, 12, 12)
-            setBackgroundColor(Color.rgb(13, 18, 30))
+            setPadding(dp(12), dp(6), dp(12), dp(8))
+            setBackgroundColor(bg)
+        }
+
+        // HEADER
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+
+        val logo = TextView(this).apply {
+            text = "S"
+            textSize = 25f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(white)
+            background = rounded(blue, 12)
+        }
+
+        header.addView(
+            logo,
+            LinearLayout.LayoutParams(dp(43), dp(43))
+        )
+
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, 0, 0)
         }
 
         val title = TextView(this).apply {
             text = "SAMIR TV"
-            textSize = 28f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(10, 12, 10, 12)
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(white)
         }
-        root.addView(title)
 
-        status = TextView(this).apply {
-            text = "Connecting..."
-            textSize = 14f
-            setTextColor(Color.LTGRAY)
-            setPadding(8, 8, 8, 8)
+        val subtitle = TextView(this).apply {
+            text = "YOUR ENTERTAINMENT"
+            textSize = 9f
+            letterSpacing = 0.15f
+            setTextColor(muted)
         }
+
+        brand.addView(title)
+        brand.addView(subtitle)
+
+        header.addView(
+            brand,
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+
+        val serverButton = TextView(this).apply {
+            text = "⚙"
+            textSize = 23f
+            gravity = Gravity.CENTER
+            setTextColor(white)
+            background = rounded(itemColor, 12)
+            setOnClickListener {
+                showServerDialog()
+            }
+        }
+
+        header.addView(
+            serverButton,
+            LinearLayout.LayoutParams(dp(45), dp(43))
+        )
+
+        root.addView(
+            header,
+            LinearLayout.LayoutParams(-1, dp(58))
+        )
+
+        // STATUS AND STATISTICS
+        status = TextView(this).apply {
+            text = "CONNECTING TO SERVER..."
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(blue)
+            setPadding(dp(8), dp(5), dp(8), dp(2))
+        }
+
         root.addView(status)
 
         stats = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.rgb(100, 210, 180))
-            setPadding(8, 5, 8, 5)
+            text = "CHANNELS: 0  |  CATEGORIES: 0"
+            textSize = 11f
+            setTextColor(muted)
+            setPadding(dp(8), dp(2), dp(8), dp(7))
         }
+
         root.addView(stats)
 
         errorText = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.rgb(255, 120, 120))
-            setPadding(8, 8, 8, 8)
+            textSize = 12f
+            setTextColor(Color.rgb(255, 115, 115))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
             visibility = View.GONE
         }
+
         root.addView(errorText)
 
+        // LARGE VIDEO PLAYER
         playerView = PlayerView(this).apply {
             player = this@MainActivity.player
             useController = true
             setBackgroundColor(Color.BLACK)
+            setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+            controllerShowTimeoutMs = 3500
         }
 
-        root.addView(
-            playerView,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 220
-            )
-        )
-
-        val search = EditText(this).apply {
-            hint = "Search channels..."
-            setSingleLine(true)
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.LTGRAY)
-            setPadding(12, 8, 12, 8)
-            setBackgroundColor(Color.rgb(32, 45, 68))
-            inputType = InputType.TYPE_CLASS_TEXT
-
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(
-                    s: CharSequence?, start: Int, count: Int, after: Int
-                ) {}
-
-                override fun onTextChanged(
-                    s: CharSequence?, start: Int, before: Int, count: Int
-                ) {
-                    searchQuery = s?.toString()?.trim() ?: ""
-                    renderChannelItems()
-                }
-
-                override fun afterTextChanged(s: android.text.Editable?) {}
-            })
+        val playerParams = LinearLayout.LayoutParams(
+            -1, 0, 1.15f
+        ).apply {
+            setMargins(dp(2), dp(3), dp(2), dp(10))
         }
 
-        root.addView(
-            search,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 50
-            )
-        )
+        root.addView(playerView, playerParams)
 
-        val categoryScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-        }
-
-        categoryBar = LinearLayout(this).apply {
+        // CHANNEL CONTENT
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            background = rounded(panel, 14)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
 
-        categoryScroll.addView(categoryBar)
+        if (wideLayout) {
+
+            // LEFT CATEGORY SIDEBAR
+            val sidebar = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+
+            val categoryTitle = TextView(this).apply {
+                text = "CATEGORIES"
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(muted)
+                setPadding(dp(8), dp(8), dp(8), dp(12))
+            }
+
+            sidebar.addView(categoryTitle)
+
+            val categoryScroll = ScrollView(this)
+
+            categoryBar = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+
+            categoryScroll.addView(categoryBar)
+
+            sidebar.addView(
+                categoryScroll,
+                LinearLayout.LayoutParams(-1, 0, 1f)
+            )
+
+            content.addView(
+                sidebar,
+                LinearLayout.LayoutParams(dp(155), -1)
+            )
+
+            val separator = View(this).apply {
+                setBackgroundColor(Color.rgb(42, 56, 76))
+            }
+
+            content.addView(
+                separator,
+                LinearLayout.LayoutParams(dp(1), -1)
+            )
+
+            val channelPanel = createChannelPanel(false)
+
+            content.addView(
+                channelPanel,
+                LinearLayout.LayoutParams(0, -1, 1f)
+            )
+
+        } else {
+
+            content.orientation = LinearLayout.VERTICAL
+
+            categoryBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+
+            val categoryScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(categoryBar)
+            }
+
+            content.addView(
+                categoryScroll,
+                LinearLayout.LayoutParams(-1, dp(49))
+            )
+
+            val channelPanel = createChannelPanel(true)
+
+            content.addView(
+                channelPanel,
+                LinearLayout.LayoutParams( -1, 0, 1f)
+            )
+        }
 
         root.addView(
-            categoryScroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 55
-            )
+            content,
+            LinearLayout.LayoutParams(-1, 0, 1.8f)
         )
+
+        setContentView(root)
+    }
+
+    private fun createChannelPanel(
+        includeSearch: Boolean
+    ): LinearLayout {
+
+        val panelLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(5), dp(4), dp(5), dp(4))
+        }
+
+        if (includeSearch || wideLayout) {
+
+            searchBox = EditText(this).apply {
+                hint = "Search channels..."
+                textSize = 13f
+                setSingleLine(true)
+                setTextColor(white)
+                setHintTextColor(muted)
+                setPadding(dp(12), 0, dp(12), 0)
+                background = rounded(itemColor, 10)
+                inputType = InputType.TYPE_CLASS_TEXT
+
+                addTextChangedListener(
+                    object : android.text.TextWatcher {
+
+                        override fun beforeTextChanged(
+                            s: CharSequence?,
+                            start: Int,
+                            count: Int,
+                            after: Int
+                        ) {}
+
+                        override fun onTextChanged(
+                            s: CharSequence?,
+                            start: Int,
+                            before: Int,
+                            count: Int
+                        ) {
+                            searchQuery = s?.toString()?.trim() ?: ""
+                            renderChannelItems()
+                        }
+
+                        override fun afterTextChanged(
+                            s: android.text.Editable?
+                        ) {}
+                    }
+                )
+            }
+
+            panelLayout.addView(
+                searchBox,
+                LinearLayout.LayoutParams(-1, dp(43))
+            )
+        }
 
         channelList = ListView(this).apply {
-            dividerHeight = 3
-            setBackgroundColor(Color.rgb(13, 18, 30))
+            dividerHeight = dp(4)
+            divider = null
+            setBackgroundColor(Color.TRANSPARENT)
             isClickable = true
+            isFocusable = true
+            itemsCanFocus = false
         }
 
         channelAdapter = ChannelAdapter()
@@ -204,25 +406,18 @@ class MainActivity : Activity() {
             }
         }
 
-        root.addView(
+        panelLayout.addView(
             channelList,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
+            LinearLayout.LayoutParams(-1, 0, 1f)
         )
 
-        val settings = Button(this).apply {
-            text = "Change IPTV Server"
-            setOnClickListener { showServerDialog() }
-        }
-        root.addView(settings)
-
-        setContentView(root)
+        return panelLayout
     }
 
     private fun showServerDialog() {
+
         val input = EditText(this).apply {
-            hint = "Paste M3U URL"
+            hint = "Paste M3U playlist URL"
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
@@ -233,11 +428,18 @@ class MainActivity : Activity() {
             .setTitle("Connect IPTV Server")
             .setView(input)
             .setPositiveButton("Connect") { _, _ ->
+
                 val address = input.text.toString().trim()
+
                 if (address.startsWith("http://") ||
                     address.startsWith("https://")) {
-                    prefs.edit().putString("playlist_url", address).apply()
+
+                    prefs.edit()
+                        .putString("playlist_url", address)
+                        .apply()
+
                     loadPlaylist(address)
+
                 } else {
                     showError("Invalid server URL")
                 }
@@ -247,66 +449,95 @@ class MainActivity : Activity() {
     }
 
     private fun showError(message: String) {
-        status.text = "Error"
-        errorText.text = "ERROR DETAILS:\n$message"
+        status.text = "CONNECTION ERROR"
+        errorText.text = message
         errorText.visibility = View.VISIBLE
     }
 
-    // Keep the original streaming reader that worked before.
+    // Original working playlist reader
     private fun loadPlaylist(address: String) {
-        status.text = "Connecting to server..."
-        errorText.visibility = View.GONE
+
+        runOnUiThread {
+            status.text = "CONNECTING TO SERVER..."
+            errorText.visibility = View.GONE
+        }
 
         Thread {
+
             var connection: HttpURLConnection? = null
 
             try {
-                connection = URL(address).openConnection() as HttpURLConnection
+
+                connection = URL(address).openConnection()
+                    as HttpURLConnection
+
                 connection.connectTimeout = 30000
                 connection.readTimeout = 120000
                 connection.instanceFollowRedirects = true
                 connection.requestMethod = "GET"
+
                 connection.setRequestProperty(
-                    "User-Agent", "Mozilla/5.0 SAMIR-TV/1.0"
+                    "User-Agent",
+                    "Mozilla/5.0 SAMIR-TV/1.0"
                 )
+
                 connection.setRequestProperty("Accept", "*/*")
 
                 val responseCode = connection.responseCode
 
                 if (responseCode !in 200..299) {
-                    throw IOException("HTTP $responseCode: ${connection.responseMessage}")
+                    throw IOException(
+                        "HTTP $responseCode: ${connection.responseMessage}"
+                    )
                 }
 
                 val result = connection.inputStream
                     .bufferedReader(Charsets.UTF_8)
                     .use { reader ->
+
                         parsePlaylist(reader) { count ->
+
                             runOnUiThread {
-                                status.text = "Reading... $count channels"
+                                status.text =
+                                    "READING PLAYLIST: $count"
                             }
                         }
                     }
 
                 runOnUiThread {
+
                     if (result.isEmpty()) {
-                        showError("No valid channels found.")
+                        showError("No channels found.")
                     } else {
+
                         channels = result
                         selectedCategory = "All Channels"
                         searchQuery = ""
+
+                        if (::searchBox.isInitialized) {
+                            searchBox.setText("")
+                        }
+
                         errorText.visibility = View.GONE
+
                         renderChannels()
-                        status.text = "Loaded ${channels.size} channels"
+
+                        status.text = "SERVER CONNECTED"
                     }
                 }
 
             } catch (e: Exception) {
+
                 runOnUiThread {
-                    showError("${e.javaClass.simpleName}: ${e.message}")
+                    showError(
+                        "${e.javaClass.simpleName}: ${e.message}"
+                    )
                 }
+
             } finally {
                 connection?.disconnect()
             }
+
         }.start()
     }
 
@@ -316,31 +547,49 @@ class MainActivity : Activity() {
     ): MutableList<Channel> {
 
         val result = mutableListOf<Channel>()
+
         var name = ""
         var logo = ""
         var category = "Other"
         var lineCount = 0
 
-        val logoRegex = Regex("""tvg-logo=["']([^"']*)["']""")
-        val categoryRegex = Regex("""group-title=["']([^"']*)["']""")
+        val logoRegex =
+            Regex("""tvg-logo=["']([^"']*)["']""")
+
+        val categoryRegex =
+            Regex("""group-title=["']([^"']*)["']""")
 
         reader.forEachLine { line ->
+
             lineCount++
+
             val value = line.trim()
 
             if (value.startsWith("#EXTINF", true)) {
+
                 name = value.substringAfterLast(",", "Unknown").trim()
-                logo = logoRegex.find(value)?.groupValues?.get(1) ?: ""
-                category = categoryRegex.find(value)?.groupValues?.get(1) ?: "Other"
-                if (category.isBlank()) category = "Other"
+
+                logo = logoRegex
+                    .find(value)?.groupValues?.get(1) ?: ""
+
+                category = categoryRegex
+                    .find(value)?.groupValues?.get(1) ?: "Other"
+
+                if (category.isBlank()) {
+                    category = "Other"
+                }
 
             } else if (
                 value.startsWith("http://") ||
                 value.startsWith("https://")
             ) {
+
                 if (name.isNotBlank()) {
-                    result.add(Channel(name, logo, category, value))
+                    result.add(
+                        Channel(name, logo, category, value)
+                    )
                 }
+
                 name = ""
                 logo = ""
                 category = "Other"
@@ -354,43 +603,76 @@ class MainActivity : Activity() {
         return result
     }
 
+    private fun getCategories(): List<String> {
+        return listOf("All Channels") +
+            channels.map { it.category }
+                .distinct()
+                .sorted()
+    }
+
     private fun renderChannels() {
+
         categoryBar.removeAllViews()
 
-        val categories = listOf("All Channels") +
-            channels.map { it.category }.distinct().sorted()
+        for (category in getCategories()) {
 
-        for (category in categories) {
             val count = if (category == "All Channels") {
                 channels.size
             } else {
                 channels.count { it.category == category }
             }
 
-            val button = Button(this).apply {
-                text = "$category ($count)"
-                setTextColor(Color.WHITE)
-                setBackgroundColor(
+            val button = TextView(this).apply {
+
+                text = if (wideLayout) {
+                    "$category\n$count channels"
+                } else {
+                    "$category  ($count)"
+                }
+
+                textSize = if (wideLayout) 12f else 11f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(white)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+
+                background = rounded(
                     if (selectedCategory == category)
-                        Color.rgb(0, 130, 220)
+                        blue
                     else
-                        Color.rgb(32, 45, 68)
+                        itemColor,
+                    10
                 )
+
+                isFocusable = true
+                isClickable = true
+
                 setOnClickListener {
                     selectedCategory = category
                     renderChannels()
                 }
             }
 
-            categoryBar.addView(button)
+            val params = if (wideLayout) {
+                LinearLayout.LayoutParams(-1, dp(53)).apply {
+                    setMargins(dp(2), dp(3), dp(2), dp(3))
+                }
+            } else {
+                LinearLayout.LayoutParams(-2, -1).apply {
+                    setMargins(dp(3), dp(2), dp(3), dp(2))
+                }
+            }
+
+            categoryBar.addView(button, params)
         }
 
         renderChannelItems()
-        updateStats()
     }
 
     private fun renderChannelItems() {
+
         channelsForDisplay = channels.filter {
+
             val categoryMatch =
                 selectedCategory == "All Channels" ||
                 it.category == selectedCategory
@@ -400,6 +682,7 @@ class MainActivity : Activity() {
                 it.name.contains(searchQuery, true)
 
             categoryMatch && searchMatch
+
         }.toMutableList()
 
         channelAdapter.notifyDataSetChanged()
@@ -407,18 +690,27 @@ class MainActivity : Activity() {
     }
 
     private fun updateStats() {
-        val categoryCount = channels.map { it.category }.distinct().size
+
+        val categoryCount =
+            channels.map { it.category }.distinct().size
 
         stats.text =
-            "TOTAL: ${channels.size}   |   CATEGORIES: $categoryCount   |   DISPLAYED: ${channelsForDisplay.size}"
+            "TOTAL ${channels.size}   •   " +
+            "CATEGORIES $categoryCount   •   " +
+            "SHOWING ${channelsForDisplay.size}"
     }
 
-    private inner class ChannelAdapter : android.widget.BaseAdapter() {
-        override fun getCount() = channelsForDisplay.size
+    private inner class ChannelAdapter :
+        android.widget.BaseAdapter() {
 
-        override fun getItem(position: Int) = channelsForDisplay[position]
+        override fun getCount() =
+            channelsForDisplay.size
 
-        override fun getItemId(position: Int) = position.toLong()
+        override fun getItem(position: Int) =
+            channelsForDisplay[position]
+
+        override fun getItemId(position: Int) =
+            position.toLong()
 
         override fun getView(
             position: Int,
@@ -426,33 +718,75 @@ class MainActivity : Activity() {
             parent: ViewGroup?
         ): View {
 
-            val item = convertView as? TextView
-                ?: TextView(this@MainActivity)
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = rounded(itemColor, 9)
+            }
+
+            val playIcon = TextView(this@MainActivity).apply {
+                text = "▶"
+                textSize = 16f
+                setTextColor(blue)
+                gravity = Gravity.CENTER
+            }
+
+            row.addView(
+                playIcon,
+                LinearLayout.LayoutParams(dp(38), dp(42))
+            )
+
+            val textPanel = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
 
             val channel = getItem(position)
 
-            item.text = "▶   ${channel.name}"
-            item.textSize = 16f
-            item.setTextColor(Color.WHITE)
-            item.gravity = Gravity.CENTER_VERTICAL
-            item.setPadding(18, 18, 18, 18)
-            item.isClickable = false
-            item.isFocusable = false
-            item.setBackgroundColor(Color.rgb(32, 45, 68))
+            val name = TextView(this@MainActivity).apply {
+                text = channel.name
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(white)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
 
-            return item
+            val category = TextView(this@MainActivity).apply {
+                text = channel.category
+                textSize = 10f
+                setTextColor(muted)
+            }
+
+            textPanel.addView(name)
+            textPanel.addView(category)
+
+            row.addView(
+                textPanel,
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+
+            row.isFocusable = false
+            row.isClickable = false
+
+            return row
         }
     }
 
     private fun playChannel(channel: Channel) {
+
         try {
+
             errorText.visibility = View.GONE
-            status.text = "Opening: ${channel.name}"
+            status.text = "OPENING: ${channel.name}"
 
             player?.stop()
+
             player?.setMediaItem(
                 MediaItem.fromUri(Uri.parse(channel.url))
             )
+
             player?.prepare()
             player?.play()
 
@@ -462,9 +796,14 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        playerView.player = null
+
+        if (::playerView.isInitialized) {
+            playerView.player = null
+        }
+
         player?.release()
         player = null
+
         super.onDestroy()
     }
 }
