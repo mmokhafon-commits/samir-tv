@@ -12,6 +12,9 @@ import android.view.ViewGroup
 import android.widget.*
 import android.text.InputType
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.MediaItem
 import androidx.media3.ui.PlayerView
 import java.net.HttpURLConnection
 import java.net.URL
@@ -35,11 +38,14 @@ class MainActivity : Activity() {
     private lateinit var playerView: PlayerView
     private lateinit var status: TextView
     private lateinit var errorText: TextView
+    private lateinit var searchBox: EditText
     private lateinit var channelAdapter: ChannelAdapter
 
     private var player: ExoPlayer? = null
     private var channels = mutableListOf<Channel>()
+    private var channelsForDisplay = mutableListOf<Channel>()
     private var selectedCategory = "All Channels"
+    private var searchQuery = ""
 
     private val prefs by lazy {
         getSharedPreferences("samir_tv", MODE_PRIVATE)
@@ -49,6 +55,33 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         player = ExoPlayer.Builder(this).build()
+
+        player?.addListener(object : Player.Listener {
+
+            override fun onPlayerError(error: PlaybackException) {
+                runOnUiThread {
+                    showError(
+                        "Playback failed: ${error.errorCodeName}\n${error.message}"
+                    )
+                }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                runOnUiThread {
+                    when (state) {
+                        Player.STATE_BUFFERING ->
+                            status.text = "Buffering video..."
+
+                        Player.STATE_READY ->
+                            status.text = "Video ready"
+
+                        Player.STATE_ENDED ->
+                            status.text = "Playback ended"
+                    }
+                }
+            }
+        })
+
         createInterface()
 
         val savedUrl = prefs.getString("playlist_url", null)
@@ -64,7 +97,7 @@ class MainActivity : Activity() {
 
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 16, 16, 16)
+            setPadding(12, 12, 12, 12)
             setBackgroundColor(Color.rgb(13, 18, 30))
         }
 
@@ -80,7 +113,7 @@ class MainActivity : Activity() {
 
         status = TextView(this).apply {
             text = "Connect your IPTV server"
-            textSize = 15f
+            textSize = 14f
             setTextColor(Color.LTGRAY)
             setPadding(8, 8, 8, 8)
         }
@@ -99,6 +132,7 @@ class MainActivity : Activity() {
         playerView = PlayerView(this).apply {
             player = this@MainActivity.player
             useController = true
+            setBackgroundColor(Color.BLACK)
         }
 
         root.addView(
@@ -109,28 +143,73 @@ class MainActivity : Activity() {
             )
         )
 
-        val categoryScroll = HorizontalScrollView(this)
+        searchBox = EditText(this).apply {
+            hint = "Search channels..."
+            setSingleLine(true)
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.LTGRAY)
+            setPadding(12, 8, 12, 8)
+            setBackgroundColor(Color.rgb(32, 45, 68))
+            inputType = InputType.TYPE_CLASS_TEXT
+
+            addTextChangedListener(
+                object : android.text.TextWatcher {
+                    override fun beforeTextChanged(
+                        s: CharSequence?, start: Int,
+                        count: Int, after: Int
+                    ) {}
+
+                    override fun onTextChanged(
+                        s: CharSequence?, start: Int,
+                        before: Int, count: Int
+                    ) {
+                        searchQuery = s?.toString()?.trim() ?: ""
+                        renderChannelItems()
+                    }
+
+                    override fun afterTextChanged(
+                        s: android.text.Editable?
+                    ) {}
+                }
+            )
+        }
+
+        root.addView(
+            searchBox,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                52
+            )
+        )
+
+        val categoryScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
 
         categoryBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
 
         categoryScroll.addView(categoryBar)
-        root.addView(categoryScroll)
+
+        root.addView(
+            categoryScroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                55
+            )
+        )
 
         channelList = ListView(this).apply {
-            dividerHeight = 5
+            dividerHeight = 3
             setBackgroundColor(Color.rgb(13, 18, 30))
+            isClickable = true
+            isFocusable = true
         }
 
         channelAdapter = ChannelAdapter()
         channelList.adapter = channelAdapter
-
-        channelList.setOnItemClickListener { _, _, position, _ ->
-            if (position in channelsForDisplay.indices) {
-                playChannel(channelsForDisplay[position])
-            }
-        }
 
         root.addView(
             channelList,
@@ -152,8 +231,6 @@ class MainActivity : Activity() {
 
         setContentView(root)
     }
-
-    private var channelsForDisplay = mutableListOf<Channel>()
 
     private fun showServerDialog() {
 
@@ -183,7 +260,7 @@ class MainActivity : Activity() {
                     loadPlaylist(address)
 
                 } else {
-                    showError("Please enter a valid HTTP or HTTPS URL.")
+                    showError("Please enter a valid URL.")
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -191,15 +268,17 @@ class MainActivity : Activity() {
     }
 
     private fun showError(message: String) {
-        status.text = "Connection failed"
+        status.text = "An error occurred"
         errorText.text = "ERROR DETAILS:\n$message"
         errorText.visibility = View.VISIBLE
     }
 
     private fun loadPlaylist(address: String) {
 
-        status.text = "Connecting to server..."
-        errorText.visibility = View.GONE
+        runOnUiThread {
+            status.text = "Connecting to server..."
+            errorText.visibility = View.GONE
+        }
 
         Thread {
 
@@ -213,7 +292,6 @@ class MainActivity : Activity() {
                 connection.connectTimeout = 30000
                 connection.readTimeout = 120000
                 connection.instanceFollowRedirects = true
-
                 connection.requestMethod = "GET"
 
                 connection.setRequestProperty(
@@ -221,10 +299,7 @@ class MainActivity : Activity() {
                     "Mozilla/5.0 SAMIR-TV/1.0"
                 )
 
-                connection.setRequestProperty(
-                    "Accept",
-                    "*/*"
-                )
+                connection.setRequestProperty("Accept", "*/*")
 
                 val responseCode = connection.responseCode
 
@@ -239,10 +314,9 @@ class MainActivity : Activity() {
                     .use { reader ->
 
                         parsePlaylist(reader) { count ->
-
                             runOnUiThread {
                                 status.text =
-                                    "Reading playlist... $count channels found"
+                                    "Reading playlist... $count channels"
                             }
                         }
                     }
@@ -250,19 +324,15 @@ class MainActivity : Activity() {
                 runOnUiThread {
 
                     channels = result
+                    selectedCategory = "All Channels"
+                    searchBox.setText("")
 
                     if (channels.isEmpty()) {
-
-                        showError(
-                            "The server responded, but no valid M3U channels were found."
-                        )
-
+                        showError("No valid M3U channels found.")
                     } else {
-
                         errorText.visibility = View.GONE
-
                         status.text =
-                            "Connected successfully: ${channels.size} channels"
+                            "Connected: ${channels.size} channels"
 
                         renderChannels()
                     }
@@ -271,12 +341,11 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
 
                 val detail = when (e) {
-
                     is UnknownHostException ->
-                        "UnknownHostException: Cannot find server."
+                        "Cannot find server."
 
                     is SocketTimeoutException ->
-                        "SocketTimeoutException: Server response took too long."
+                        "Server response took too long."
 
                     is IOException ->
                         "IOException: ${e.message}"
@@ -340,14 +409,8 @@ class MainActivity : Activity() {
             ) {
 
                 if (name.isNotBlank()) {
-
                     result.add(
-                        Channel(
-                            name,
-                            logo,
-                            category,
-                            value
-                        )
+                        Channel(name, logo, category, value)
                     )
                 }
 
@@ -369,21 +432,46 @@ class MainActivity : Activity() {
         categoryBar.removeAllViews()
 
         val categories = listOf("All Channels") +
-            channels.map { it.category }.distinct()
+            channels.map { it.category }
+                .distinct()
+                .sorted()
 
         for (category in categories) {
 
+            val count = if (category == "All Channels") {
+                channels.size
+            } else {
+                channels.count { it.category == category }
+            }
+
             val button = Button(this).apply {
 
-                text = category
+                text = "$category ($count)"
+                isFocusable = true
 
                 setOnClickListener {
                     selectedCategory = category
                     renderChannelItems()
                 }
+
+                setTextColor(Color.WHITE)
+                setBackgroundColor(
+                    if (selectedCategory == category)
+                        Color.rgb(0, 130, 220)
+                    else
+                        Color.rgb(32, 45, 68)
+                )
             }
 
-            categoryBar.addView(button)
+            categoryBar.addView(
+                button,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ).apply {
+                    setMargins(3, 3, 3, 3)
+                }
+            )
         }
 
         renderChannelItems()
@@ -391,17 +479,24 @@ class MainActivity : Activity() {
 
     private fun renderChannelItems() {
 
-        channelsForDisplay = if (
-            selectedCategory == "All Channels"
-        ) {
-            channels
-        } else {
-            channels.filter {
-                it.category == selectedCategory
-            }.toMutableList()
-        }
+        channelsForDisplay = channels.filter { channel ->
+
+            val matchesCategory =
+                selectedCategory == "All Channels" ||
+                channel.category == selectedCategory
+
+            val matchesSearch =
+                searchQuery.isBlank() ||
+                channel.name.contains(searchQuery, true)
+
+            matchesCategory && matchesSearch
+
+        }.toMutableList()
 
         channelAdapter.notifyDataSetChanged()
+
+        status.text =
+            "${channelsForDisplay.size} channels displayed"
     }
 
     private inner class ChannelAdapter : android.widget.BaseAdapter() {
@@ -424,20 +519,28 @@ class MainActivity : Activity() {
             parent: ViewGroup?
         ): View {
 
-            val item = convertView as? TextView ?: TextView(this@MainActivity)
+            val item = convertView as? TextView
+                ?: TextView(this@MainActivity)
 
             val channel = getItem(position)
 
             item.text = "▶   ${channel.name}"
-            item.textSize = 17f
+            item.textSize = 16f
             item.setTextColor(Color.WHITE)
             item.gravity = Gravity.CENTER_VERTICAL
             item.setPadding(18, 18, 18, 18)
+
             item.isFocusable = true
+            item.isClickable = true
 
             item.setBackgroundColor(
                 Color.rgb(32, 45, 68)
             )
+
+            // Handle channel click directly.
+            item.setOnClickListener {
+                playChannel(channel)
+            }
 
             return item
         }
@@ -447,16 +550,17 @@ class MainActivity : Activity() {
 
         try {
 
+            errorText.visibility = View.GONE
+            status.text = "Opening: ${channel.name}"
+
+            player?.stop()
+
             player?.setMediaItem(
-                androidx.media3.common.MediaItem.fromUri(
-                    Uri.parse(channel.url)
-                )
+                MediaItem.fromUri(Uri.parse(channel.url))
             )
 
             player?.prepare()
             player?.play()
-
-            status.text = "Playing: ${channel.name}"
 
         } catch (e: Exception) {
 
