@@ -6,8 +6,13 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -40,6 +45,7 @@ import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 data class Channel(
     val name: String,
@@ -66,16 +72,82 @@ class MainActivity : Activity() {
         private val LOGO_REGEX = Regex("""tvg-logo=["']([^"']*)["']""")
         private val CATEGORY_REGEX = Regex("""group-title=["']([^"']*)["']""")
 
-        private val PRIORITY_CATEGORIES = listOf(
-            "All Channels",
-            "Sports",
-            "Movies",
-            "Series",
-            "Spanish",
-            "French",
-            "Arabic",
-            "News",
-            "Kids"
+        private val PANEL_BOUQUETS = listOf(
+            "ARABIC SPORTS",
+            "ARABIC FULL",
+            "SPAIN",
+            "FRANCE",
+            "VIP PACKAGES",
+            "UNITED KINGDOM",
+            "BELGIUM",
+            "NETHERLAND",
+            "ITALY",
+            "GERMANY",
+            "PORTUGAL",
+            "UNITED STATES",
+            "CANADA",
+            "LATINO",
+            "AFRICA",
+            "TURKEY",
+            "SWITZERLAND",
+            "AUSTRIA",
+            "SWEDEN",
+            "NORWAY",
+            "DENMARK",
+            "FINLAND",
+            "ICELAND",
+            "POLAND",
+            "ROMANIA",
+            "GREECE",
+            "CYPRUS",
+            "MALTA",
+            "BRAZIL",
+            "CARIBBEAN",
+            "AUSTRALIA",
+            "NEW ZEALAND",
+            "INDIA",
+            "ASIA",
+            "ISRAEL",
+            "CZECH",
+            "RUSSIA",
+            "UKRAINE",
+            "LITHUANIA",
+            "GEORGIA",
+            "ARMENIA",
+            "HUNGARIA",
+            "AZERBAIJAN",
+            "ESTONIA",
+            "LATVIA",
+            "SLOVAKIA",
+            "ALBANIA",
+            "EXYU",
+            "BULGARIA",
+            "VOD | ENGLISH",
+            "VOD | FRENCH",
+            "VOD | SPAIN",
+            "VOD | GERMANY",
+            "VOD | ARABIC",
+            "VOD | TURKEY",
+            "SRS | ARABIC",
+            "SRS | ENGLISH",
+            "SRS | FRENCH",
+            "SRS | GERMANY",
+            "SRS | SPAIN",
+            "SRS | TURKEY"
+        )
+
+        private val PRIORITY_CATEGORIES =
+            listOf("All Channels") + PANEL_BOUQUETS + listOf("Movies", "Series", "Other")
+
+        private val BADGE_COLORS = intArrayOf(
+            Color.rgb(0, 122, 224),
+            Color.rgb(16, 148, 112),
+            Color.rgb(156, 74, 189),
+            Color.rgb(214, 102, 36),
+            Color.rgb(58, 96, 176),
+            Color.rgb(184, 52, 92),
+            Color.rgb(38, 134, 166),
+            Color.rgb(112, 126, 42)
         )
     }
 
@@ -89,6 +161,9 @@ class MainActivity : Activity() {
     private lateinit var searchBox: EditText
     private lateinit var channelAdapter: ChannelAdapter
     private lateinit var fullscreenButton: TextView
+    private lateinit var loadBannerButton: LinearLayout
+    private lateinit var loadBannerLabel: TextView
+    private lateinit var loadBannerProgress: ProgressBar
 
     private var player: ExoPlayer? = null
     private var channels: MutableList<Channel> = mutableListOf()
@@ -195,6 +270,8 @@ class MainActivity : Activity() {
             setupInsetsListener()
             if (existingChannels.isNotEmpty()) {
                 setChannelsData(existingChannels)
+            } else {
+                updateLoadBannerState(loading = loadingPlaylist.get(), hasChannels = false)
             }
         }
     }
@@ -251,41 +328,194 @@ class MainActivity : Activity() {
             cornerRadius = dp(radius).toFloat()
         }
 
+    private fun bannerBackground(loading: Boolean): GradientDrawable =
+        GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            if (loading) {
+                intArrayOf(Color.rgb(0, 108, 212), Color.rgb(12, 152, 232))
+            } else {
+                intArrayOf(Color.rgb(0, 128, 238), Color.rgb(22, 168, 255))
+            }
+        ).apply {
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.argb(120, 175, 224, 255))
+        }
+
+    private fun updateLoadBannerState(loading: Boolean, hasChannels: Boolean, textOverride: String? = null) {
+        if (!::loadBannerButton.isInitialized) return
+        if (loading) {
+            loadBannerButton.visibility = View.VISIBLE
+            loadBannerButton.isEnabled = false
+            loadBannerButton.background = bannerBackground(true)
+            loadBannerProgress.visibility = View.VISIBLE
+            loadBannerLabel.text = textOverride ?: "LOADING CHANNELS..."
+        } else if (!hasChannels) {
+            loadBannerButton.visibility = View.VISIBLE
+            loadBannerButton.isEnabled = true
+            loadBannerButton.background = bannerBackground(false)
+            loadBannerProgress.visibility = View.GONE
+            loadBannerLabel.text = textOverride ?: "↻  LOAD CHANNELS FROM SERVER"
+        } else {
+            loadBannerButton.visibility = View.GONE
+            loadBannerButton.isEnabled = true
+            loadBannerProgress.visibility = View.GONE
+        }
+    }
+
+    private fun exitFullscreenButtonBackground(): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(Color.argb(210, 195, 38, 52))
+            setStroke(dp(1), Color.argb(235, 255, 115, 128))
+            cornerRadius = dp(7).toFloat()
+        }
+
+    private fun normalFullscreenButtonBackground(): GradientDrawable =
+        rounded(Color.argb(175, 40, 40, 40), 8)
+
+    private fun styleFullscreenButton(isFullscreen: Boolean) {
+        val params = fullscreenButton.layoutParams as? FrameLayout.LayoutParams
+        if (isFullscreen) {
+            fullscreenButton.text = "×"
+            fullscreenButton.textSize = 15f
+            fullscreenButton.setPadding(0, 0, 0, 0)
+            fullscreenButton.background = exitFullscreenButtonBackground()
+            if (params != null) {
+                params.width = dp(32)
+                params.height = dp(28)
+                params.gravity = Gravity.TOP or Gravity.END
+                params.setMargins(0, dp(6), dp(6), 0)
+                fullscreenButton.layoutParams = params
+            }
+        } else {
+            fullscreenButton.text = "⛶"
+            fullscreenButton.textSize = 23f
+            fullscreenButton.setPadding(dp(6), dp(2), dp(6), dp(2))
+            fullscreenButton.background = normalFullscreenButtonBackground()
+            if (params != null) {
+                params.width = dp(44)
+                params.height = dp(40)
+                params.gravity = Gravity.TOP or Gravity.END
+                params.setMargins(0, dp(8), dp(8), 0)
+                fullscreenButton.layoutParams = params
+            }
+        }
+    }
+
+    private fun buildLetterBadgeDrawable(channelName: String): Drawable {
+        val size = dp(42).coerceAtLeast(32)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val cleaned = channelName
+            .replace(Regex("""[#•*_\-|]+"""), " ")
+            .trim()
+        val tokens = cleaned.split(Regex("""\s+""")).filter { it.isNotBlank() }
+
+        val initials = when {
+            tokens.isEmpty() -> "TV"
+            tokens.size == 1 -> tokens[0].take(2).uppercase()
+            else -> {
+                val first = tokens[0].take(1)
+                val second = tokens.firstOrNull { it.length >= 2 && it.all { ch -> ch.isLetter() } }
+                    ?: tokens[1]
+                (first + second.take(1)).uppercase()
+            }
+        }
+
+        val colorIndex = abs(channelName.lowercase().hashCode()) % BADGE_COLORS.size
+        val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = BADGE_COLORS[colorIndex]
+        }
+        canvas.drawRoundRect(rect, dp(9).toFloat(), dp(9).toFloat(), bgPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = if (initials.length <= 2) size * 0.36f else size * 0.28f
+        }
+        val textY = rect.centerY() - ((textPaint.descent() + textPaint.ascent()) / 2f)
+        canvas.drawText(initials, rect.centerX(), textY, textPaint)
+
+        return BitmapDrawable(resources, bitmap)
+    }
+
     // لا يعيد التحميل من السيرفر تلقائياً؛ يقرأ الكاش المحلي فقط
     private fun openApplication() {
         status.text = "LOADING SAVED CHANNELS..."
+        updateLoadBannerState(loading = false, hasChannels = false, textOverride = "LOADING SAVED...")
+        loadBannerButton.isEnabled = false
         ioExecutor.execute {
             val cached = readCachedChannels()
             runOnUiThread {
                 if (cached.isNotEmpty()) {
                     setChannelsData(cached)
                     status.text = "SAVED CHANNELS LOADED (${cached.size})"
+                    updateLoadBannerState(loading = false, hasChannels = true)
                 } else {
                     updateStats()
-                    status.text = "NO SAVED CHANNELS • TAP ↻ TO UPDATE"
+                    status.text = "NO SAVED CHANNELS • TAP BANNER OR ↻ TO UPDATE"
+                    updateLoadBannerState(loading = false, hasChannels = false)
                 }
             }
         }
     }
 
+    private fun matchBouquet(text: String): String? {
+        val upper = text.uppercase().replace(Regex("""\s*\|\s*"""), " | ")
+        for (bouquet in PANEL_BOUQUETS) {
+            if (upper == bouquet || upper.contains(bouquet)) {
+                return bouquet
+            }
+        }
+        if (upper.startsWith("VOD")) {
+            return when {
+                upper.contains("ARAB") -> "VOD | ARABIC"
+                upper.contains("FRENCH") || upper.contains("FRANCE") -> "VOD | FRENCH"
+                upper.contains("SPAIN") || upper.contains("SPANISH") -> "VOD | SPAIN"
+                upper.contains("GERM") -> "VOD | GERMANY"
+                upper.contains("TURK") -> "VOD | TURKEY"
+                upper.contains("ENG") -> "VOD | ENGLISH"
+                else -> "Movies"
+            }
+        }
+        if (upper.startsWith("SRS") || upper.contains("SERIES")) {
+            return when {
+                upper.contains("ARAB") -> "SRS | ARABIC"
+                upper.contains("FRENCH") || upper.contains("FRANCE") -> "SRS | FRENCH"
+                upper.contains("SPAIN") || upper.contains("SPANISH") -> "SRS | SPAIN"
+                upper.contains("GERM") -> "SRS | GERMANY"
+                upper.contains("TURK") -> "SRS | TURKEY"
+                upper.contains("ENG") -> "SRS | ENGLISH"
+                else -> "Series"
+            }
+        }
+        if (upper.contains("SPANISH") || upper.contains("ESPAÑA") || upper.contains("MOVISTAR")) {
+            return "SPAIN"
+        }
+        if (upper.contains("FRENCH") || upper.contains("FRANCE")) {
+            return "FRANCE"
+        }
+        if (upper.contains("ARAB") || upper.contains("BEIN")) {
+            return if (upper.contains("SPORT")) "ARABIC SPORTS" else "ARABIC FULL"
+        }
+        return null
+    }
+
     private fun inferCategory(rawCategory: String, name: String, url: String): String {
         val cleaned = rawCategory.trim()
         if (cleaned.isNotBlank() && !cleaned.equals("Other", ignoreCase = true)) {
-            return cleaned
+            matchBouquet(cleaned)?.let { return it }
+            return cleaned.uppercase()
         }
 
-        val haystack = "$name $url".lowercase()
-        return when {
-            haystack.contains("/series/") || haystack.contains(" s0") || haystack.contains(" e0") -> "Series"
-            haystack.contains("/movie/") || haystack.contains("vod") || haystack.contains("4k movie") -> "Movies"
-            listOf("bein", "sport", "dazn", "laliga", "champions", "ufc", "nba", "ssc", "arena").any { haystack.contains(it) } -> "Sports"
-            listOf("es ", "es-", "spain", "españa", "movistar", "gol ").any { haystack.contains(it) } -> "Spanish"
-            listOf("fr ", "fr-", "france", "tf1", "canal+", "rmc", "m6").any { haystack.contains(it) } -> "French"
-            listOf("ar ", "ar-", "mbc", "rotana", "osn", "aljazeera", "ma ", "morocco", "tn ", "dz ").any { haystack.contains(it) } -> "Arabic"
-            listOf("news", "cnn", "bbc", "sky news", "france 24").any { haystack.contains(it) } -> "News"
-            listOf("kids", "cartoon", "disney", "nick", "spacetoon").any { haystack.contains(it) } -> "Kids"
-            else -> "Other"
-        }
+        val lowerUrl = url.lowercase()
+        if (lowerUrl.contains("/series/")) return "Series"
+        if (lowerUrl.contains("/movie/")) return "Movies"
+
+        matchBouquet(name)?.let { return it }
+        return "Other"
     }
 
     private fun sortCategories(raw: Collection<String>): List<String> {
@@ -307,6 +537,7 @@ class MainActivity : Activity() {
         if (selectedCategory !in categoriesCache) {
             selectedCategory = "All Channels"
         }
+        updateLoadBannerState(loading = loadingPlaylist.get(), hasChannels = channels.isNotEmpty())
         renderChannels()
     }
 
@@ -385,6 +616,43 @@ class MainActivity : Activity() {
         }
         root.addView(stats)
 
+        loadBannerButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = bannerBackground(false)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnClickListener { loadPlaylist(SERVER_URL) }
+        }
+
+        loadBannerProgress = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        }
+        loadBannerButton.addView(
+            loadBannerProgress,
+            LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                setMargins(0, 0, dp(10), 0)
+            }
+        )
+
+        loadBannerLabel = TextView(this).apply {
+            text = "↻  LOAD CHANNELS FROM SERVER"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.06f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        loadBannerButton.addView(loadBannerLabel)
+
+        root.addView(
+            loadBannerButton,
+            LinearLayout.LayoutParams(-1, dp(48)).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(8))
+            }
+        )
+
         errorText = TextView(this).apply {
             textSize = 12f
             setTextColor(Color.rgb(255, 115, 115))
@@ -403,17 +671,18 @@ class MainActivity : Activity() {
 
         fullscreenButton = TextView(this).apply {
             text = "⛶"
-            textSize = 25f
+            textSize = 23f
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            background = rounded(Color.rgb(40, 40, 40), 8)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            background = normalFullscreenButtonBackground()
             setOnClickListener { toggleFullscreen() }
         }
 
         playerView.addView(
             fullscreenButton,
-            FrameLayout.LayoutParams(dp(48), dp(43), Gravity.TOP or Gravity.END).apply {
+            FrameLayout.LayoutParams(dp(44), dp(40), Gravity.TOP or Gravity.END).apply {
                 setMargins(0, dp(8), dp(8), 0)
             }
         )
@@ -497,7 +766,7 @@ class MainActivity : Activity() {
             }
             applyRootPadding()
             playerView.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-            fullscreenButton.text = "×"
+            styleFullscreenButton(true)
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             setSystemBarsVisible(false)
         } else {
@@ -511,10 +780,11 @@ class MainActivity : Activity() {
         for (i in 0 until root.childCount) {
             root.getChildAt(i).visibility = View.VISIBLE
         }
+        updateLoadBannerState(loading = loadingPlaylist.get(), hasChannels = channels.isNotEmpty())
         playerView.layoutParams = LinearLayout.LayoutParams(-1, 0, 1.15f).apply {
             setMargins(dp(2), dp(3), dp(2), dp(10))
         }
-        fullscreenButton.text = "⛶"
+        styleFullscreenButton(false)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         setSystemBarsVisible(true)
     }
@@ -646,6 +916,7 @@ class MainActivity : Activity() {
 
         status.text = "CONNECTING TO SERVER..."
         errorText.visibility = View.GONE
+        updateLoadBannerState(loading = true, hasChannels = channels.isNotEmpty(), textOverride = "CONNECTING TO SERVER...")
 
         ioExecutor.execute {
             var connection: HttpURLConnection? = null
@@ -655,7 +926,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.9")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.3")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -669,11 +940,13 @@ class MainActivity : Activity() {
                     parsePlaylist(reader, MAX_PARSE_CHANNELS) { count, capped ->
                         reachedLimit = capped
                         runOnUiThread {
-                            status.text = if (capped) {
-                                "CAPPED AT $count CHANNELS"
-                            } else {
-                                "READING PLAYLIST: $count"
-                            }
+                            val msg = if (capped) "CAPPED AT $count CHANNELS" else "READING PLAYLIST: $count"
+                            status.text = msg
+                            updateLoadBannerState(
+                                loading = true,
+                                hasChannels = channels.isNotEmpty(),
+                                textOverride = "LOADING... $count CHANNELS"
+                            )
                         }
                     }
                 }
@@ -682,6 +955,13 @@ class MainActivity : Activity() {
                     throw IOException("No channels found in playlist.")
                 }
 
+                runOnUiThread {
+                    updateLoadBannerState(
+                        loading = true,
+                        hasChannels = channels.isNotEmpty(),
+                        textOverride = "SAVING CACHE..."
+                    )
+                }
                 saveCachedChannels(result)
 
                 runOnUiThread {
@@ -692,13 +972,21 @@ class MainActivity : Activity() {
                     errorText.visibility = View.GONE
                     val capNote = if (reachedLimit) " (CAPPED)" else ""
                     status.text = "SERVER CONNECTED • ${channels.size} CHANNELS$capNote"
+                    loadingPlaylist.set(false)
+                    updateLoadBannerState(loading = false, hasChannels = true)
                 }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread {
+                    loadingPlaylist.set(false)
+                    updateLoadBannerState(loading = false, hasChannels = channels.isNotEmpty())
                     showError("OutOfMemoryError: Playlist exceeded device memory.")
                 }
             } catch (e: Exception) {
-                runOnUiThread { showError("${e.javaClass.simpleName}: ${e.message}") }
+                runOnUiThread {
+                    loadingPlaylist.set(false)
+                    updateLoadBannerState(loading = false, hasChannels = channels.isNotEmpty())
+                    showError("${e.javaClass.simpleName}: ${e.message}")
+                }
             } finally {
                 connection?.disconnect()
                 loadingPlaylist.set(false)
@@ -871,7 +1159,7 @@ class MainActivity : Activity() {
             readTimeout = 8000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.9")
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.3")
         }
 
         val bytes = try {
@@ -903,11 +1191,13 @@ class MainActivity : Activity() {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
-    private fun loadLogo(url: String, imageView: ImageView) {
-        val cleanUrl = url.trim()
+    private fun loadLogo(channel: Channel, imageView: ImageView) {
+        val cleanUrl = channel.logo.trim()
         imageView.tag = cleanUrl
+
+        val fallback = buildLetterBadgeDrawable(channel.name)
         if (cleanUrl.isBlank() || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
-            imageView.setImageDrawable(rounded(panel, 8))
+            imageView.setImageDrawable(fallback)
             return
         }
 
@@ -916,7 +1206,7 @@ class MainActivity : Activity() {
             return
         }
 
-        imageView.setImageDrawable(rounded(panel, 8))
+        imageView.setImageDrawable(fallback)
 
         val targetSize = dp(42)
         logoExecutor.execute {
@@ -998,7 +1288,7 @@ class MainActivity : Activity() {
             val channel = getItem(position)
             holder.name.text = channel.name
             holder.category.text = channel.category
-            loadLogo(channel.logo, holder.image)
+            loadLogo(channel, holder.image)
             return row
         }
     }
