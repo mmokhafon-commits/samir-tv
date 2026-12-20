@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -81,16 +82,16 @@ class MainActivity : Activity() {
             "FRANCE",
             "VIP PACKAGES",
             "UNITED KINGDOM",
+            "GERMANY",
+            "ITALY",
+            "PORTUGAL",
+            "TURKEY",
             "BELGIUM",
             "NETHERLAND",
-            "ITALY",
-            "GERMANY",
-            "PORTUGAL",
             "UNITED STATES",
             "CANADA",
             "LATINO",
             "AFRICA",
-            "TURKEY",
             "SWITZERLAND",
             "AUSTRIA",
             "SWEDEN",
@@ -175,6 +176,7 @@ class MainActivity : Activity() {
     private lateinit var overlayProgress: ProgressBar
 
     private var player: ExoPlayer? = null
+    private var updateMediaPlayer: MediaPlayer? = null
     private var channels: MutableList<Channel> = mutableListOf()
     private var categoriesCache: List<String> = listOf("All Channels")
     private var channelsForDisplay: List<Channel> = emptyList()
@@ -226,6 +228,38 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
+
+    private fun playUpdateSound() {
+        try {
+            val resId = resources.getIdentifier("update_sound", "raw", packageName)
+            if (resId == 0) {
+                Log.w(TAG, "update_sound not found in res/raw")
+                return
+            }
+
+            updateMediaPlayer?.release()
+            updateMediaPlayer = null
+
+            val mp = MediaPlayer.create(this, resId) ?: return
+            updateMediaPlayer = mp
+            mp.setOnCompletionListener { playerInstance ->
+                playerInstance.release()
+                if (updateMediaPlayer === playerInstance) {
+                    updateMediaPlayer = null
+                }
+            }
+            mp.setOnErrorListener { playerInstance, _, _ ->
+                playerInstance.release()
+                if (updateMediaPlayer === playerInstance) {
+                    updateMediaPlayer = null
+                }
+                true
+            }
+            mp.start()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed playing update sound: ${e.message}")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -526,6 +560,13 @@ class MainActivity : Activity() {
             if (norm == bouquet) return bouquet
         }
 
+        if (norm.contains("PORTUG")) return "PORTUGAL"
+        if (norm.contains("TURK") && !norm.startsWith("VOD") && !norm.startsWith("SRS")) return "TURKEY"
+        if (norm.contains("ITAL")) return "ITALY"
+        if (norm.contains("GERM") && !norm.startsWith("VOD") && !norm.startsWith("SRS")) return "GERMANY"
+        if ((norm.contains("UK") || norm.contains("ENGL") || norm.contains("UNITED KINGDOM"))
+            && !norm.startsWith("VOD") && !norm.startsWith("SRS")) return "UNITED KINGDOM"
+
         if (norm.startsWith("VOD")) {
             return when {
                 norm.contains("ARAB") -> "VOD | ARABIC"
@@ -575,6 +616,11 @@ class MainActivity : Activity() {
             upperName.startsWith("AR ") || upperName.startsWith("AR-") || upperName.startsWith("MA ") -> "ARABIC FULL"
             upperName.startsWith("ES ") || upperName.startsWith("ES-") -> "SPAIN"
             upperName.startsWith("FR ") || upperName.startsWith("FR-") -> "FRANCE"
+            upperName.startsWith("DE ") || upperName.startsWith("DE-") -> "GERMANY"
+            upperName.startsWith("UK ") || upperName.startsWith("EN ") -> "UNITED KINGDOM"
+            upperName.startsWith("IT ") || upperName.startsWith("IT-") -> "ITALY"
+            upperName.startsWith("PT ") || upperName.startsWith("PT-") -> "PORTUGAL"
+            upperName.startsWith("TR ") || upperName.startsWith("TR-") -> "TURKEY"
             else -> "Other"
         }
     }
@@ -1036,6 +1082,8 @@ class MainActivity : Activity() {
             return
         }
 
+        playUpdateSound()
+
         status.text = "CONNECTING TO SERVER..."
         errorText.visibility = View.GONE
         updateLoadBannerState(loading = true, hasChannels = channels.isNotEmpty(), textOverride = "CONNECTING TO SERVER...")
@@ -1207,7 +1255,7 @@ class MainActivity : Activity() {
                         val name = parts[0]
                         val logo = parts[1]
                         val url = parts[3]
-                        val category = inferCategory(parts[2], name, url, fromCache = true)
+                        val category = inferCategory(parts[2], name, url, fromCache = false)
                         result.add(Channel(name, logo, category, url))
                     }
                 }
@@ -1450,6 +1498,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        updateMediaPlayer?.release()
+        updateMediaPlayer = null
         if (::playerView.isInitialized) playerView.player = null
         player?.release()
         player = null
