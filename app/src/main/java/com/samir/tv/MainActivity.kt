@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -28,6 +29,7 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -616,15 +618,18 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
 
-        val logo = TextView(this).apply {
-            text = "S"
-            textSize = 25f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(white)
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.samir_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
             background = rounded(blue, 12)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(12).toFloat())
+                }
+            }
         }
-        header.addView(logo, LinearLayout.LayoutParams(dp(43), dp(43)))
+        header.addView(logo, LinearLayout.LayoutParams(dp(45), dp(45)))
 
         val brand = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
