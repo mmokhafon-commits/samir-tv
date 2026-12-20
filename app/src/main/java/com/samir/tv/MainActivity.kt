@@ -27,13 +27,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.ui.PlayerView
-import org.json.JSONArray
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.io.IOException
-import java.io.BufferedReader
-import java.io.File
+import java.io.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,6 +48,8 @@ class MainActivity : Activity() {
 
         private const val SERVER_URL =
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
+
+        private const val CACHE_MAGIC = 20261220
     }
 
     private lateinit var root: LinearLayout
@@ -76,10 +74,10 @@ class MainActivity : Activity() {
     private var loadingPlaylist = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    // Search runs away from the UI thread.
     private val searchExecutor = Executors.newSingleThreadExecutor()
+    private val logoExecutor = Executors.newFixedThreadPool(3)
     private val searchGeneration = AtomicInteger(0)
+
     private var pendingSearch: Runnable? = null
 
     private val logoCache = ConcurrentHashMap<String, Bitmap>()
@@ -96,7 +94,10 @@ class MainActivity : Activity() {
     }
 
     private val cacheFile: File
-        get() = File(filesDir, "samir_channels_cache.json")
+        get() = File(filesDir, "samir_channels.bin")
+
+    private val temporaryCacheFile: File
+        get() = File(filesDir, "samir_channels.tmp")
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
@@ -112,10 +113,9 @@ class MainActivity : Activity() {
         player = ExoPlayer.Builder(this).build()
 
         player?.addListener(object : Player.Listener {
-
             override fun onPlayerError(error: PlaybackException) {
                 runOnUiThread {
-                    showError("${error.errorCodeName}\n${error.message}")
+                    showError("${error.errorCodeName}: ${error.message}")
                 }
             }
 
@@ -151,20 +151,28 @@ class MainActivity : Activity() {
         }
     }
 
+    // STARTUP: READ CACHE IN BACKGROUND
     private fun openApplication() {
-        val cached = readCachedChannels()
+        status.text = "LOADING SAVED CHANNELS..."
 
-        if (cached.isNotEmpty()) {
-            channels = cached
-            renderChannels()
-            status.text = "SAVED CHANNELS LOADED"
-        } else {
-            loadPlaylist(SERVER_URL)
-        }
+        Thread {
+            val cached = readCachedChannels()
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+
+                if (cached.isNotEmpty()) {
+                    channels = cached
+                    renderChannels()
+                    status.text = "SAVED CHANNELS LOADED"
+                } else {
+                    loadPlaylist(SERVER_URL)
+                }
+            }
+        }.start()
     }
 
     private fun createInterface() {
-
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(6), dp(12), dp(8))
@@ -203,7 +211,6 @@ class MainActivity : Activity() {
         val subtitle = TextView(this).apply {
             text = "YOUR ENTERTAINMENT"
             textSize = 9f
-            letterSpacing = 0.15f
             setTextColor(muted)
         }
 
@@ -240,7 +247,7 @@ class MainActivity : Activity() {
         root.addView(status)
 
         stats = TextView(this).apply {
-            text = "CHANNELS: 0  |  CATEGORIES: 0"
+            text = "CHANNELS: 0"
             textSize = 11f
             setTextColor(muted)
             setPadding(dp(8), dp(2), dp(8), dp(7))
@@ -268,7 +275,6 @@ class MainActivity : Activity() {
             textSize = 25f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
             background = rounded(Color.rgb(40, 40, 40), 8)
             setOnClickListener {
                 toggleFullscreen()
@@ -335,10 +341,9 @@ class MainActivity : Activity() {
             content.addView(separator, LinearLayout.LayoutParams(dp(1), -1))
 
             content.addView(
-                createChannelPanel(false),
+                createChannelPanel(),
                 LinearLayout.LayoutParams(0, -1, 1f)
             )
-
         } else {
             content.orientation = LinearLayout.VERTICAL
 
@@ -357,13 +362,73 @@ class MainActivity : Activity() {
             )
 
             content.addView(
-                createChannelPanel(true),
+                createChannelPanel(),
                 LinearLayout.LayoutParams(-1, 0, 1f)
             )
         }
 
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1.8f))
         setContentView(root)
+    }
+
+    private fun createChannelPanel(): LinearLayout {
+        val panelLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(5), dp(4), dp(5), dp(4))
+        }
+
+        searchBox = EditText(this).apply {
+            hint = "Search channels..."
+            textSize = 13f
+            setSingleLine(true)
+            setTextColor(white)
+            setHintTextColor(muted)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = rounded(itemColor, 10)
+            inputType = InputType.TYPE_CLASS_TEXT
+
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, start: Int, count: Int, after: Int
+                ) {}
+
+                override fun onTextChanged(
+                    s: CharSequence?, start: Int, before: Int, count: Int
+                ) {
+                    searchQuery = s?.toString()?.trim() ?: ""
+                    scheduleChannelFilter()
+                }
+
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+
+        panelLayout.addView(
+            searchBox,
+            LinearLayout.LayoutParams(-1, dp(43))
+        )
+
+        channelList = ListView(this).apply {
+            dividerHeight = dp(4)
+            divider = null
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+
+        channelAdapter = ChannelAdapter()
+        channelList.adapter = channelAdapter
+
+        channelList.setOnItemClickListener { _, _, position, _ ->
+            if (position in channelsForDisplay.indices) {
+                playChannel(channelsForDisplay[position])
+            }
+        }
+
+        panelLayout.addView(
+            channelList,
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+
+        return panelLayout
     }
 
     private fun toggleFullscreen() {
@@ -383,7 +448,6 @@ class MainActivity : Activity() {
             requestedOrientation =
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-
         } else {
             restoreNormalScreen()
         }
@@ -449,78 +513,208 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    private fun createChannelPanel(includeSearch: Boolean): LinearLayout {
-        val panelLayout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(5), dp(4), dp(5), dp(4))
-        }
-
-        if (includeSearch || wideLayout) {
-            searchBox = EditText(this).apply {
-                hint = "Search channels..."
-                textSize = 13f
-                setSingleLine(true)
-                setTextColor(white)
-                setHintTextColor(muted)
-                setPadding(dp(12), 0, dp(12), 0)
-                background = rounded(itemColor, 10)
-                inputType = InputType.TYPE_CLASS_TEXT
-
-                addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(
-                        s: CharSequence?, start: Int, count: Int, after: Int
-                    ) {}
-
-                    override fun onTextChanged(
-                        s: CharSequence?, start: Int, before: Int, count: Int
-                    ) {
-                        searchQuery = s?.toString()?.trim() ?: ""
-                        scheduleChannelFilter()
-                    }
-
-                    override fun afterTextChanged(s: Editable?) {}
-                })
-            }
-
-            panelLayout.addView(
-                searchBox,
-                LinearLayout.LayoutParams(-1, dp(43))
-            )
-        }
-
-        channelList = ListView(this).apply {
-            dividerHeight = dp(4)
-            divider = null
-            setBackgroundColor(Color.TRANSPARENT)
-            isClickable = true
-            isFocusable = true
-            itemsCanFocus = false
-        }
-
-        channelAdapter = ChannelAdapter()
-        channelList.adapter = channelAdapter
-
-        channelList.setOnItemClickListener { _, _, position, _ ->
-            if (position in channelsForDisplay.indices) {
-                playChannel(channelsForDisplay[position])
-            }
-        }
-
-        panelLayout.addView(
-            channelList,
-            LinearLayout.LayoutParams(-1, 0, 1f)
-        )
-
-        return panelLayout
-    }
-
     private fun showError(message: String) {
         status.text = "CONNECTION ERROR"
         errorText.text = message
         errorText.visibility = View.VISIBLE
     }
 
-    // SEARCH DEBOUNCE + BACKGROUND FILTER
+    // PLAYLIST DOWNLOAD
+    private fun loadPlaylist(address: String) {
+        if (loadingPlaylist) {
+            Toast.makeText(this, "Already updating...", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        loadingPlaylist = true
+        status.text = "CONNECTING TO SERVER..."
+        errorText.visibility = View.GONE
+
+        Thread {
+            var connection: HttpURLConnection? = null
+
+            try {
+                connection = URL(address).openConnection() as HttpURLConnection
+                connection.connectTimeout = 30000
+                connection.readTimeout = 120000
+                connection.instanceFollowRedirects = true
+                connection.requestMethod = "GET"
+                connection.setRequestProperty(
+                    "User-Agent", "Mozilla/5.0 SAMIR-TV/1.0"
+                )
+
+                val responseCode = connection.responseCode
+
+                if (responseCode !in 200..299) {
+                    throw IOException("HTTP $responseCode")
+                }
+
+                val result = connection.inputStream
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { reader ->
+                        parsePlaylist(reader)
+                    }
+
+                if (result.isEmpty()) {
+                    throw IOException("No channels found.")
+                }
+
+                // Write new cache separately. Keep the old cache if saving fails.
+                saveCachedChannels(result)
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+
+                    channels = result
+                    selectedCategory = "All Channels"
+                    searchQuery = ""
+                    searchBox.setText("")
+                    renderChannels()
+
+                    errorText.visibility = View.GONE
+                    status.text = "SERVER CONNECTED • ${channels.size} CHANNELS"
+                    loadingPlaylist = false
+                }
+
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        showError("${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    loadingPlaylist = false
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }.start()
+    }
+
+    private fun parsePlaylist(reader: BufferedReader): MutableList<Channel> {
+        val result = mutableListOf<Channel>()
+
+        var name = ""
+        var logo = ""
+        var category = "Other"
+
+        val logoRegex = Regex("""tvg-logo=["']([^"']*)["']""")
+        val categoryRegex = Regex("""group-title=["']([^"']*)["']""")
+
+        reader.forEachLine { line ->
+            val value = line.trim()
+
+            if (value.startsWith("#EXTINF", true)) {
+                name = value.substringAfterLast(",", "Unknown").trim()
+                logo = logoRegex.find(value)?.groupValues?.get(1) ?: ""
+                category =
+                    categoryRegex.find(value)?.groupValues?.get(1) ?: "Other"
+
+                if (category.isBlank()) category = "Other"
+
+            } else if (
+                value.startsWith("http://") ||
+                value.startsWith("https://")
+            ) {
+                if (name.isNotBlank()) {
+                    result.add(Channel(name, logo, category, value))
+                }
+
+                name = ""
+                logo = ""
+                category = "Other"
+            }
+        }
+
+        return result
+    }
+
+    // BINARY CACHE: WRITE STRINGS ONE BY ONE
+    private fun writeString(output: DataOutputStream, value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        output.writeInt(bytes.size)
+        output.write(bytes)
+    }
+
+    private fun readString(input: DataInputStream): String {
+        val size = input.readInt()
+
+        if (size < 0 || size > 5_000_000) {
+            throw IOException("Invalid cache data")
+        }
+
+        val bytes = ByteArray(size)
+        input.readFully(bytes)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    private fun saveCachedChannels(list: List<Channel>) {
+        try {
+            DataOutputStream(
+                BufferedOutputStream(FileOutputStream(temporaryCacheFile))
+            ).use { output ->
+                output.writeInt(CACHE_MAGIC)
+                output.writeInt(list.size)
+
+                for (channel in list) {
+                    writeString(output, channel.name)
+                    writeString(output, channel.logo)
+                    writeString(output, channel.category)
+                    writeString(output, channel.url)
+                }
+            }
+
+            if (cacheFile.exists()) {
+                cacheFile.delete()
+            }
+
+            if (!temporaryCacheFile.renameTo(cacheFile)) {
+                throw IOException("Could not replace channel cache")
+            }
+        } catch (e: Exception) {
+            temporaryCacheFile.delete()
+            throw e
+        }
+    }
+
+    // BINARY CACHE: READ STRINGS ONE BY ONE
+    private fun readCachedChannels(): MutableList<Channel> {
+        val result = mutableListOf<Channel>()
+
+        if (!cacheFile.exists()) return result
+
+        try {
+            DataInputStream(
+                BufferedInputStream(FileInputStream(cacheFile))
+            ).use { input ->
+                if (input.readInt() != CACHE_MAGIC) {
+                    throw IOException("Invalid cache version")
+                }
+
+                val count = input.readInt()
+
+                if (count < 0 || count > 1_000_000) {
+                    throw IOException("Invalid channel count")
+                }
+
+                repeat(count) {
+                    val name = readString(input)
+                    val logo = readString(input)
+                    val category = readString(input)
+                    val url = readString(input)
+
+                    result.add(
+                        Channel(name, logo, category, url)
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            result.clear()
+            cacheFile.delete()
+        }
+
+        return result
+    }
+
+    // SEARCH
     private fun scheduleChannelFilter() {
         pendingSearch?.let { mainHandler.removeCallbacks(it) }
 
@@ -544,6 +738,7 @@ class MainActivity : Activity() {
 
                 mainHandler.post {
                     if (generation != searchGeneration.get()) return@post
+                    if (isFinishing || isDestroyed) return@post
 
                     channelsForDisplay = result.toMutableList()
                     channelAdapter.notifyDataSetChanged()
@@ -554,172 +749,6 @@ class MainActivity : Activity() {
 
         pendingSearch = task
         mainHandler.postDelayed(task, 350)
-    }
-
-    private fun loadPlaylist(address: String) {
-        if (loadingPlaylist) {
-            Toast.makeText(this, "Already updating...", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        loadingPlaylist = true
-        status.text = "CONNECTING TO SERVER..."
-        errorText.visibility = View.GONE
-
-        Thread {
-            var connection: HttpURLConnection? = null
-
-            try {
-                connection = URL(address).openConnection() as HttpURLConnection
-                connection.connectTimeout = 30000
-                connection.readTimeout = 120000
-                connection.instanceFollowRedirects = true
-                connection.requestMethod = "GET"
-                connection.setRequestProperty(
-                    "User-Agent", "Mozilla/5.0 SAMIR-TV/1.0"
-                )
-                connection.setRequestProperty("Accept", "*/*")
-
-                val responseCode = connection.responseCode
-
-                if (responseCode !in 200..299) {
-                    throw IOException(
-                        "HTTP $responseCode: ${connection.responseMessage}"
-                    )
-                }
-
-                val result = connection.inputStream
-                    .bufferedReader(Charsets.UTF_8)
-                    .use { reader ->
-                        parsePlaylist(reader) { count ->
-                            runOnUiThread {
-                                status.text = "READING PLAYLIST: $count"
-                            }
-                        }
-                    }
-
-                if (result.isEmpty()) {
-                    throw IOException("No channels found in playlist.")
-                }
-
-                saveCachedChannels(result)
-
-                runOnUiThread {
-                    channels = result
-                    selectedCategory = "All Channels"
-                    searchQuery = ""
-
-                    if (::searchBox.isInitialized) {
-                        searchBox.setText("")
-                    }
-
-                    renderChannels()
-                    errorText.visibility = View.GONE
-                    status.text = "SERVER CONNECTED • ${channels.size} CHANNELS"
-                    loadingPlaylist = false
-                }
-
-            } catch (e: Exception) {
-                runOnUiThread {
-                    showError("${e.javaClass.simpleName}: ${e.message}")
-                    loadingPlaylist = false
-                }
-            } finally {
-                connection?.disconnect()
-            }
-        }.start()
-    }
-
-    private fun parsePlaylist(
-        reader: BufferedReader,
-        onProgress: (Int) -> Unit
-    ): MutableList<Channel> {
-        val result = mutableListOf<Channel>()
-
-        var name = ""
-        var logo = ""
-        var category = "Other"
-        var lineCount = 0
-
-        val logoRegex = Regex("""tvg-logo=["']([^"']*)["']""")
-        val categoryRegex = Regex("""group-title=["']([^"']*)["']""")
-
-        reader.forEachLine { line ->
-            lineCount++
-            val value = line.trim()
-
-            if (value.startsWith("#EXTINF", true)) {
-                name = value.substringAfterLast(",", "Unknown").trim()
-                logo = logoRegex.find(value)?.groupValues?.get(1) ?: ""
-                category =
-                    categoryRegex.find(value)?.groupValues?.get(1) ?: "Other"
-
-                if (category.isBlank()) category = "Other"
-
-            } else if (
-                value.startsWith("http://") ||
-                value.startsWith("https://")
-            ) {
-                if (name.isNotBlank()) {
-                    result.add(Channel(name, logo, category, value))
-                }
-
-                name = ""
-                logo = ""
-                category = "Other"
-            }
-
-            if (lineCount % 5000 == 0) {
-                onProgress(result.size)
-            }
-        }
-
-        return result
-    }
-
-    private fun saveCachedChannels(list: List<Channel>) {
-        try {
-            val array = JSONArray()
-
-            list.forEach { channel ->
-                val item = JSONObject()
-                item.put("name", channel.name)
-                item.put("logo", channel.logo)
-                item.put("category", channel.category)
-                item.put("url", channel.url)
-                array.put(item)
-            }
-
-            cacheFile.writeText(array.toString(), Charsets.UTF_8)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun readCachedChannels(): MutableList<Channel> {
-        val result = mutableListOf<Channel>()
-
-        try {
-            if (!cacheFile.exists()) return result
-
-            val array = JSONArray(cacheFile.readText(Charsets.UTF_8))
-
-            for (i in 0 until array.length()) {
-                val item = array.getJSONObject(i)
-
-                result.add(
-                    Channel(
-                        item.optString("name"),
-                        item.optString("logo"),
-                        item.optString("category", "Other"),
-                        item.optString("url")
-                    )
-                )
-            }
-        } catch (_: Exception) {
-            cacheFile.delete()
-        }
-
-        return result
     }
 
     private fun getCategories(): List<String> {
@@ -789,6 +818,7 @@ class MainActivity : Activity() {
             "SHOWING ${channelsForDisplay.size}"
     }
 
+    // LOGOS: LIMITED BACKGROUND WORKERS
     private fun loadLogo(url: String, imageView: ImageView) {
         if (url.isBlank()) {
             imageView.setImageDrawable(null)
@@ -805,13 +835,13 @@ class MainActivity : Activity() {
 
         imageView.setImageDrawable(null)
 
-        Thread {
+        logoExecutor.execute {
             var connection: HttpURLConnection? = null
 
             try {
                 connection = URL(url).openConnection() as HttpURLConnection
-                connection.connectTimeout = 10000
-                connection.readTimeout = 10000
+                connection.connectTimeout = 7000
+                connection.readTimeout = 7000
                 connection.instanceFollowRedirects = true
 
                 val bitmap = connection.inputStream.use {
@@ -819,10 +849,15 @@ class MainActivity : Activity() {
                 }
 
                 if (bitmap != null) {
+                    // Keep the logo cache limited to avoid memory exhaustion.
+                    if (logoCache.size > 100) {
+                        logoCache.clear()
+                    }
+
                     logoCache[url] = bitmap
 
                     runOnUiThread {
-                        if (imageView.tag == url) {
+                        if (!isFinishing && imageView.tag == url) {
                             imageView.setImageBitmap(bitmap)
                         }
                     }
@@ -831,11 +866,10 @@ class MainActivity : Activity() {
             } finally {
                 connection?.disconnect()
             }
-        }.start()
+        }
     }
 
     private inner class ChannelAdapter : android.widget.BaseAdapter() {
-
         override fun getCount() = channelsForDisplay.size
 
         override fun getItem(position: Int) = channelsForDisplay[position]
@@ -897,9 +931,6 @@ class MainActivity : Activity() {
 
             loadLogo(channel.logo, image)
 
-            row.isFocusable = false
-            row.isClickable = false
-
             return row
         }
     }
@@ -924,7 +955,9 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         pendingSearch?.let { mainHandler.removeCallbacks(it) }
         searchGeneration.incrementAndGet()
+
         searchExecutor.shutdownNow()
+        logoExecutor.shutdownNow()
 
         if (::playerView.isInitialized) {
             playerView.player = null
