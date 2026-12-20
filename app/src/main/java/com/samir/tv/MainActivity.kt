@@ -1,5 +1,6 @@
 package com.samir.tv
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.ActivityInfo
@@ -31,6 +32,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.animation.LinearInterpolator
 import android.widget.*
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -161,9 +163,18 @@ class MainActivity : Activity() {
     private lateinit var searchBox: EditText
     private lateinit var channelAdapter: ChannelAdapter
     private lateinit var fullscreenButton: TextView
+
     private lateinit var loadBannerButton: LinearLayout
     private lateinit var loadBannerLabel: TextView
     private lateinit var loadBannerProgress: ProgressBar
+
+    private lateinit var contentContainer: FrameLayout
+    private lateinit var loadingOverlay: FrameLayout
+    private lateinit var progressTrack: FrameLayout
+    private lateinit var progressFill: View
+    private lateinit var overlayLabel: TextView
+    private var progressAnimator: ValueAnimator? = null
+    private var currentProgressFraction = 0f
 
     private var player: ExoPlayer? = null
     private var channels: MutableList<Channel> = mutableListOf()
@@ -192,6 +203,11 @@ class MainActivity : Activity() {
         .coerceAtLeast(2048)
 
     private val logoCache = object : LruCache<String, Bitmap>(maxCacheKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.byteCount / 1024
+    }
+
+    private val badgeCache = object : LruCache<String, Bitmap>(2048) {
         override fun sizeOf(key: String, value: Bitmap): Int =
             value.byteCount / 1024
     }
@@ -341,24 +357,93 @@ class MainActivity : Activity() {
             setStroke(dp(1), Color.argb(120, 175, 224, 255))
         }
 
-    private fun updateLoadBannerState(loading: Boolean, hasChannels: Boolean, textOverride: String? = null) {
+    private fun updateLoadBannerState(loading: Boolean, hasChannels: Boolean) {
         if (!::loadBannerButton.isInitialized) return
         if (loading) {
             loadBannerButton.visibility = View.VISIBLE
             loadBannerButton.isEnabled = false
             loadBannerButton.background = bannerBackground(true)
             loadBannerProgress.visibility = View.VISIBLE
-            loadBannerLabel.text = textOverride ?: "LOADING CHANNELS..."
+            loadBannerLabel.text = "loading..."
         } else if (!hasChannels) {
             loadBannerButton.visibility = View.VISIBLE
             loadBannerButton.isEnabled = true
             loadBannerButton.background = bannerBackground(false)
             loadBannerProgress.visibility = View.GONE
-            loadBannerLabel.text = textOverride ?: "↻  LOAD CHANNELS FROM SERVER"
+            loadBannerLabel.text = "↻  LOAD CHANNELS FROM SERVER"
         } else {
             loadBannerButton.visibility = View.GONE
             loadBannerButton.isEnabled = true
             loadBannerProgress.visibility = View.GONE
+        }
+    }
+
+    private fun showBarLoading(visible: Boolean) {
+        if (!::loadingOverlay.isInitialized) return
+        if (visible) {
+            loadingOverlay.visibility = View.VISIBLE
+            setProgressFraction(0.08f, animate = false)
+            // تقدم ناعم مستمر حتى يمتلئ الشريط عند انتهاء الجلب
+            progressAnimator?.cancel()
+            progressAnimator = ValueAnimator.ofFloat(currentProgressFraction, 0.92f).apply {
+                duration = 9000L
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    setProgressFraction(anim.animatedValue as Float, animate = false)
+                }
+                start()
+            }
+        } else {
+            progressAnimator?.cancel()
+            progressAnimator = null
+            loadingOverlay.visibility = View.GONE
+            setProgressFraction(0f, animate = false)
+        }
+    }
+
+    private fun finishBarLoading(onComplete: () -> Unit) {
+        if (!::loadingOverlay.isInitialized || loadingOverlay.visibility != View.VISIBLE) {
+            onComplete()
+            return
+        }
+        progressAnimator?.cancel()
+        progressAnimator = ValueAnimator.ofFloat(currentProgressFraction, 1f).apply {
+            duration = 260L
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                setProgressFraction(anim.animatedValue as Float, animate = false)
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    loadingOverlay.visibility = View.GONE
+                    setProgressFraction(0f, animate = false)
+                    onComplete()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun setProgressFraction(fraction: Float, animate: Boolean) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        currentProgressFraction = clamped
+        val applyWidth = {
+            val totalWidth = progressTrack.width
+            if (totalWidth > 0) {
+                val innerPad = dp(4)
+                val usable = (totalWidth - innerPad * 2).coerceAtLeast(0)
+                val targetW = (usable * clamped).toInt().coerceAtLeast(if (clamped > 0f) dp(18) else 0)
+                val lp = progressFill.layoutParams as? FrameLayout.LayoutParams
+                if (lp != null && lp.width != targetW) {
+                    lp.width = targetW
+                    progressFill.layoutParams = lp
+                }
+            }
+        }
+        if (animate && progressTrack.width > 0) {
+            progressTrack.post(applyWidth)
+        } else {
+            applyWidth()
         }
     }
 
@@ -401,121 +486,148 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun extractInitials(channelName: String): String {
+        val cleaned = channelName
+            .replace(Regex("""[#•*_\-|:\[\]()]+"""), " ")
+            .replace(Regex("""\b(FHD|UHD|4K|HD|SD|HEVC|VIP|RAW)\b""", RegexOption.IGNORE_CASE), " ")
+            .trim()
+        val tokens = cleaned.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return "TV"
+        if (tokens.size == 1) {
+            val word = tokens[0].filter { it.isLetterOrDigit() }
+            return (if (word.isNotEmpty()) word else tokens[0]).take(2).uppercase()
+        }
+        val firstChar = tokens[0].firstOrNull { it.isLetterOrDigit() } ?: tokens[0].first()
+        val secondToken = tokens.drop(1).firstOrNull { t -> t.any { it.isLetter() } } ?: tokens[1]
+        val secondChar = secondToken.firstOrNull { it.isLetterOrDigit() } ?: secondToken.first()
+        return "$firstChar$secondChar".uppercase()
+    }
+
     private fun buildLetterBadgeDrawable(channelName: String): Drawable {
+        val initials = extractInitials(channelName)
+        val colorIndex = abs(channelName.lowercase().hashCode()) % BADGE_COLORS.size
+        val key = "$initials|$colorIndex"
+
+        badgeCache.get(key)?.let { cached ->
+            return BitmapDrawable(resources, cached)
+        }
+
         val size = dp(42).coerceAtLeast(32)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        val cleaned = channelName
-            .replace(Regex("""[#•*_\-|]+"""), " ")
-            .trim()
-        val tokens = cleaned.split(Regex("""\s+""")).filter { it.isNotBlank() }
-
-        val initials = when {
-            tokens.isEmpty() -> "TV"
-            tokens.size == 1 -> tokens[0].take(2).uppercase()
-            else -> {
-                val first = tokens[0].take(1)
-                val second = tokens.firstOrNull { it.length >= 2 && it.all { ch -> ch.isLetter() } }
-                    ?: tokens[1]
-                (first + second.take(1)).uppercase()
-            }
-        }
-
-        val colorIndex = abs(channelName.lowercase().hashCode()) % BADGE_COLORS.size
         val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = BADGE_COLORS[colorIndex]
         }
         canvas.drawRoundRect(rect, dp(9).toFloat(), dp(9).toFloat(), bgPaint)
 
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+            color = Color.argb(90, 255, 255, 255)
+        }
+        canvas.drawRoundRect(rect.inset(0.5f, 0.5f), dp(9).toFloat(), dp(9).toFloat(), borderPaint)
+
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            textSize = if (initials.length <= 2) size * 0.36f else size * 0.28f
+            textSize = if (initials.length == 1) size * 0.46f else size * 0.34f
         }
         val textY = rect.centerY() - ((textPaint.descent() + textPaint.ascent()) / 2f)
         canvas.drawText(initials, rect.centerX(), textY, textPaint)
 
+        badgeCache.put(key, bitmap)
         return BitmapDrawable(resources, bitmap)
     }
 
     // لا يعيد التحميل من السيرفر تلقائياً؛ يقرأ الكاش المحلي فقط
     private fun openApplication() {
-        status.text = "LOADING SAVED CHANNELS..."
-        updateLoadBannerState(loading = false, hasChannels = false, textOverride = "LOADING SAVED...")
+        status.text = "READY"
+        updateLoadBannerState(loading = false, hasChannels = false)
         loadBannerButton.isEnabled = false
         ioExecutor.execute {
             val cached = readCachedChannels()
             runOnUiThread {
                 if (cached.isNotEmpty()) {
                     setChannelsData(cached)
-                    status.text = "SAVED CHANNELS LOADED (${cached.size})"
+                    status.text = "SAVED (${cached.size})"
                     updateLoadBannerState(loading = false, hasChannels = true)
                 } else {
                     updateStats()
-                    status.text = "NO SAVED CHANNELS • TAP BANNER OR ↻ TO UPDATE"
+                    status.text = "NO SAVED CHANNELS"
                     updateLoadBannerState(loading = false, hasChannels = false)
                 }
             }
         }
     }
 
-    private fun matchBouquet(text: String): String? {
-        val upper = text.uppercase().replace(Regex("""\s*\|\s*"""), " | ")
+    private fun normalizeBouquetName(raw: String): String =
+        raw.uppercase()
+            .replace(Regex("""\s*\|\s*"""), " | ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private fun matchBouquetExactOrPrefix(raw: String): String? {
+        val norm = normalizeBouquetName(raw)
+        if (norm.isBlank()) return null
+
         for (bouquet in PANEL_BOUQUETS) {
-            if (upper == bouquet || upper.contains(bouquet)) {
-                return bouquet
-            }
+            if (norm == bouquet) return bouquet
         }
-        if (upper.startsWith("VOD")) {
+
+        if (norm.startsWith("VOD")) {
             return when {
-                upper.contains("ARAB") -> "VOD | ARABIC"
-                upper.contains("FRENCH") || upper.contains("FRANCE") -> "VOD | FRENCH"
-                upper.contains("SPAIN") || upper.contains("SPANISH") -> "VOD | SPAIN"
-                upper.contains("GERM") -> "VOD | GERMANY"
-                upper.contains("TURK") -> "VOD | TURKEY"
-                upper.contains("ENG") -> "VOD | ENGLISH"
+                norm.contains("ARAB") -> "VOD | ARABIC"
+                norm.contains("FRENCH") || norm.contains("FRANCE") -> "VOD | FRENCH"
+                norm.contains("SPAIN") || norm.contains("SPANISH") -> "VOD | SPAIN"
+                norm.contains("GERM") -> "VOD | GERMANY"
+                norm.contains("TURK") -> "VOD | TURKEY"
+                norm.contains("ENG") -> "VOD | ENGLISH"
                 else -> "Movies"
             }
         }
-        if (upper.startsWith("SRS") || upper.contains("SERIES")) {
+        if (norm.startsWith("SRS") || norm.contains("SERIES")) {
             return when {
-                upper.contains("ARAB") -> "SRS | ARABIC"
-                upper.contains("FRENCH") || upper.contains("FRANCE") -> "SRS | FRENCH"
-                upper.contains("SPAIN") || upper.contains("SPANISH") -> "SRS | SPAIN"
-                upper.contains("GERM") -> "SRS | GERMANY"
-                upper.contains("TURK") -> "SRS | TURKEY"
-                upper.contains("ENG") -> "SRS | ENGLISH"
+                norm.contains("ARAB") -> "SRS | ARABIC"
+                norm.contains("FRENCH") || norm.contains("FRANCE") -> "SRS | FRENCH"
+                norm.contains("SPAIN") || norm.contains("SPANISH") -> "SRS | SPAIN"
+                norm.contains("GERM") -> "SRS | GERMANY"
+                norm.contains("TURK") -> "SRS | TURKEY"
+                norm.contains("ENG") -> "SRS | ENGLISH"
                 else -> "Series"
             }
         }
-        if (upper.contains("SPANISH") || upper.contains("ESPAÑA") || upper.contains("MOVISTAR")) {
-            return "SPAIN"
-        }
-        if (upper.contains("FRENCH") || upper.contains("FRANCE")) {
-            return "FRANCE"
-        }
-        if (upper.contains("ARAB") || upper.contains("BEIN")) {
-            return if (upper.contains("SPORT")) "ARABIC SPORTS" else "ARABIC FULL"
+
+        for (bouquet in PANEL_BOUQUETS) {
+            if (norm.startsWith(bouquet) || norm.endsWith(bouquet)) {
+                return bouquet
+            }
         }
         return null
     }
 
-    private fun inferCategory(rawCategory: String, name: String, url: String): String {
+    private fun inferCategory(rawCategory: String, name: String, url: String, fromCache: Boolean): String {
         val cleaned = rawCategory.trim()
         if (cleaned.isNotBlank() && !cleaned.equals("Other", ignoreCase = true)) {
-            matchBouquet(cleaned)?.let { return it }
-            return cleaned.uppercase()
+            matchBouquetExactOrPrefix(cleaned)?.let { return it }
+            return normalizeBouquetName(cleaned)
         }
+
+        if (fromCache) return "Other"
 
         val lowerUrl = url.lowercase()
         if (lowerUrl.contains("/series/")) return "Series"
         if (lowerUrl.contains("/movie/")) return "Movies"
 
-        matchBouquet(name)?.let { return it }
-        return "Other"
+        val upperName = name.uppercase()
+        return when {
+            upperName.startsWith("AR ") || upperName.startsWith("AR-") || upperName.startsWith("MA ") -> "ARABIC FULL"
+            upperName.startsWith("ES ") || upperName.startsWith("ES-") -> "SPAIN"
+            upperName.startsWith("FR ") || upperName.startsWith("FR-") -> "FRANCE"
+            else -> "Other"
+        }
     }
 
     private fun sortCategories(raw: Collection<String>): List<String> {
@@ -692,6 +804,8 @@ class MainActivity : Activity() {
         }
         root.addView(playerView, playerParams)
 
+        contentContainer = FrameLayout(this)
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(panel, 14)
@@ -736,8 +850,59 @@ class MainActivity : Activity() {
             content.addView(createChannelPanel(true), LinearLayout.LayoutParams(-1, 0, 1f))
         }
 
-        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1.8f))
+        contentContainer.addView(content, FrameLayout.LayoutParams(-1, -1))
+        contentContainer.addView(createLoadingOverlay(), FrameLayout.LayoutParams(-1, -1))
+
+        root.addView(contentContainer, LinearLayout.LayoutParams(-1, 0, 1.8f))
         setContentView(root)
+    }
+
+    private fun createLoadingOverlay(): FrameLayout {
+        loadingOverlay = FrameLayout(this).apply {
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setBackgroundColor(Color.rgb(16, 16, 16))
+        }
+
+        val centerBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+        }
+
+        progressTrack = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(20, 24, 21))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(2), Color.rgb(74, 222, 128))
+            }
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+
+        progressFill = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(217, 249, 110), Color.rgb(22, 163, 74))
+            ).apply {
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        progressTrack.addView(progressFill, FrameLayout.LayoutParams(dp(18), -1))
+
+        centerBox.addView(progressTrack, LinearLayout.LayoutParams(-1, dp(36)))
+
+        overlayLabel = TextView(this).apply {
+            text = "loading..."
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        }
+        centerBox.addView(overlayLabel)
+
+        loadingOverlay.addView(centerBox, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        return loadingOverlay
     }
 
     private fun confirmManualRefresh() {
@@ -910,13 +1075,12 @@ class MainActivity : Activity() {
 
     private fun loadPlaylist(address: String) {
         if (!loadingPlaylist.compareAndSet(false, true)) {
-            Toast.makeText(this, "Already updating...", Toast.LENGTH_SHORT).show()
             return
         }
 
-        status.text = "CONNECTING TO SERVER..."
         errorText.visibility = View.GONE
-        updateLoadBannerState(loading = true, hasChannels = channels.isNotEmpty(), textOverride = "CONNECTING TO SERVER...")
+        updateLoadBannerState(loading = true, hasChannels = channels.isNotEmpty())
+        showBarLoading(true)
 
         ioExecutor.execute {
             var connection: HttpURLConnection? = null
@@ -926,7 +1090,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.3")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.5")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -935,33 +1099,14 @@ class MainActivity : Activity() {
                     throw IOException("HTTP $code: ${connection.responseMessage}")
                 }
 
-                var reachedLimit = false
                 val result = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    parsePlaylist(reader, MAX_PARSE_CHANNELS) { count, capped ->
-                        reachedLimit = capped
-                        runOnUiThread {
-                            val msg = if (capped) "CAPPED AT $count CHANNELS" else "READING PLAYLIST: $count"
-                            status.text = msg
-                            updateLoadBannerState(
-                                loading = true,
-                                hasChannels = channels.isNotEmpty(),
-                                textOverride = "LOADING... $count CHANNELS"
-                            )
-                        }
-                    }
+                    parsePlaylist(reader, MAX_PARSE_CHANNELS) { _, _ -> }
                 }
 
                 if (result.isEmpty()) {
                     throw IOException("No channels found in playlist.")
                 }
 
-                runOnUiThread {
-                    updateLoadBannerState(
-                        loading = true,
-                        hasChannels = channels.isNotEmpty(),
-                        textOverride = "SAVING CACHE..."
-                    )
-                }
                 saveCachedChannels(result)
 
                 runOnUiThread {
@@ -970,21 +1115,23 @@ class MainActivity : Activity() {
                     if (::searchBox.isInitialized) searchBox.setText("")
                     setChannelsData(result)
                     errorText.visibility = View.GONE
-                    val capNote = if (reachedLimit) " (CAPPED)" else ""
-                    status.text = "SERVER CONNECTED • ${channels.size} CHANNELS$capNote"
+                    status.text = "READY (${channels.size})"
                     loadingPlaylist.set(false)
                     updateLoadBannerState(loading = false, hasChannels = true)
+                    finishBarLoading {}
                 }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread {
                     loadingPlaylist.set(false)
                     updateLoadBannerState(loading = false, hasChannels = channels.isNotEmpty())
+                    showBarLoading(false)
                     showError("OutOfMemoryError: Playlist exceeded device memory.")
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     loadingPlaylist.set(false)
                     updateLoadBannerState(loading = false, hasChannels = channels.isNotEmpty())
+                    showBarLoading(false)
                     showError("${e.javaClass.simpleName}: ${e.message}")
                 }
             } finally {
@@ -1016,7 +1163,7 @@ class MainActivity : Activity() {
                 rawCategory = CATEGORY_REGEX.find(value)?.groupValues?.get(1).orEmpty()
             } else if (value.startsWith("http://") || value.startsWith("https://")) {
                 if (name.isNotBlank()) {
-                    val category = inferCategory(rawCategory, name, value)
+                    val category = inferCategory(rawCategory, name, value, fromCache = false)
                     result.add(Channel(name, logo, category, value))
                     if (result.size >= maxChannels) {
                         reachedLimit = true
@@ -1073,7 +1220,7 @@ class MainActivity : Activity() {
                         val name = parts[0]
                         val logo = parts[1]
                         val url = parts[3]
-                        val category = inferCategory(parts[2], name, url)
+                        val category = inferCategory(parts[2], name, url, fromCache = true)
                         result.add(Channel(name, logo, category, url))
                     }
                 }
@@ -1159,7 +1306,7 @@ class MainActivity : Activity() {
             readTimeout = 8000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.3")
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.5")
         }
 
         val bytes = try {
@@ -1196,17 +1343,18 @@ class MainActivity : Activity() {
         imageView.tag = cleanUrl
 
         val fallback = buildLetterBadgeDrawable(channel.name)
-        if (cleanUrl.isBlank() || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
-            imageView.setImageDrawable(fallback)
-            return
-        }
-
-        logoCache.get(cleanUrl)?.let {
-            imageView.setImageBitmap(it)
-            return
-        }
-
         imageView.setImageDrawable(fallback)
+
+        if (cleanUrl.isBlank() || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
+            return
+        }
+
+        logoCache.get(cleanUrl)?.let { cached ->
+            if (!cached.isRecycled) {
+                imageView.setImageBitmap(cached)
+            }
+            return
+        }
 
         val targetSize = dp(42)
         logoExecutor.execute {
@@ -1214,7 +1362,7 @@ class MainActivity : Activity() {
                 val bitmap = decodeSampledBitmap(cleanUrl, targetSize) ?: return@execute
                 logoCache.put(cleanUrl, bitmap)
                 runOnUiThread {
-                    if (imageView.tag == cleanUrl) {
+                    if (imageView.tag == cleanUrl && !bitmap.isRecycled) {
                         imageView.setImageBitmap(bitmap)
                     }
                 }
@@ -1314,6 +1462,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        progressAnimator?.cancel()
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
         if (::playerView.isInitialized) playerView.player = null
         player?.release()
