@@ -476,7 +476,8 @@ class MainActivity : Activity() {
             strokeWidth = dp(1).toFloat()
             color = Color.argb(90, 255, 255, 255)
         }
-        canvas.drawRoundRect(rect.inset(0.5f, 0.5f), dp(9).toFloat(), dp(9).toFloat(), borderPaint)
+        val borderRect = RectF(rect).apply { inset(0.5f, 0.5f) }
+        canvas.drawRoundRect(borderRect, dp(9).toFloat(), dp(9).toFloat(), borderPaint)
 
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -491,7 +492,6 @@ class MainActivity : Activity() {
         return BitmapDrawable(resources, bitmap)
     }
 
-    // لا يعيد التحميل من السيرفر تلقائياً؛ يقرأ الكاش المحلي فقط
     private fun openApplication() {
         status.text = "LOADING SAVED CHANNELS..."
         updateLoadBannerState(loading = false, hasChannels = false, textOverride = "LOADING SAVED...")
@@ -522,12 +522,10 @@ class MainActivity : Activity() {
         val norm = normalizeBouquetName(raw)
         if (norm.isBlank()) return null
 
-        // مطابقة مباشرة أولاً
         for (bouquet in PANEL_BOUQUETS) {
             if (norm == bouquet) return bouquet
         }
 
-        // مطابقة بادئة VOD / SRS
         if (norm.startsWith("VOD")) {
             return when {
                 norm.contains("ARAB") -> "VOD | ARABIC"
@@ -551,7 +549,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // مطابقة باقات معروفة بدون تداخل
         for (bouquet in PANEL_BOUQUETS) {
             if (norm.startsWith(bouquet) || norm.endsWith(bouquet)) {
                 return bouquet
