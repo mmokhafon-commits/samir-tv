@@ -4,6 +4,8 @@ package com.samir.tv
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.Bitmap
@@ -14,12 +16,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import android.text.InputType
-import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.text.TextWatcher
+import android.text.Editable
+import android.graphics.drawable.GradientDrawable
 import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.view.WindowManager
-import android.widget.FrameLayout
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.MediaItem
@@ -33,6 +35,8 @@ import java.io.IOException
 import java.io.BufferedReader
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 data class Channel(
     val name: String,
@@ -46,7 +50,6 @@ class MainActivity : Activity() {
     companion object {
         private const val ACTIVATION_CODE = "test1"
 
-        // TEST CUSTOMER SERVER
         private const val SERVER_URL =
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
     }
@@ -72,8 +75,14 @@ class MainActivity : Activity() {
     private var fullscreen = false
     private var loadingPlaylist = false
 
-    private val logoCache =
-        ConcurrentHashMap<String, Bitmap>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Search runs away from the UI thread.
+    private val searchExecutor = Executors.newSingleThreadExecutor()
+    private val searchGeneration = AtomicInteger(0)
+    private var pendingSearch: Runnable? = null
+
+    private val logoCache = ConcurrentHashMap<String, Bitmap>()
 
     private val bg = Color.rgb(10, 15, 27)
     private val panel = Color.rgb(19, 28, 45)
@@ -162,7 +171,6 @@ class MainActivity : Activity() {
             setBackgroundColor(bg)
         }
 
-        // HEADER
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -247,7 +255,6 @@ class MainActivity : Activity() {
         }
         root.addView(errorText)
 
-        // VIDEO PLAYER
         playerView = PlayerView(this).apply {
             player = this@MainActivity.player
             useController = true
@@ -270,21 +277,20 @@ class MainActivity : Activity() {
 
         playerView.addView(
             fullscreenButton,
-            FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams(
                 dp(48), dp(43), Gravity.TOP or Gravity.END
             ).apply {
                 setMargins(0, dp(8), dp(8), 0)
             }
         )
 
-        val playerParams = LinearLayout.LayoutParams(-1, 0, 1.15f)
-            .apply {
+        root.addView(
+            playerView,
+            LinearLayout.LayoutParams(-1, 0, 1.15f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(10))
             }
+        )
 
-        root.addView(playerView, playerParams)
-
-        // CHANNEL CONTENT
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(panel, 14)
@@ -374,7 +380,8 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(-1, 0, 1f)
 
             fullscreenButton.text = "×"
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            requestedOrientation =
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
 
         } else {
@@ -459,7 +466,7 @@ class MainActivity : Activity() {
                 background = rounded(itemColor, 10)
                 inputType = InputType.TYPE_CLASS_TEXT
 
-                addTextChangedListener(object : android.text.TextWatcher {
+                addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(
                         s: CharSequence?, start: Int, count: Int, after: Int
                     ) {}
@@ -468,10 +475,10 @@ class MainActivity : Activity() {
                         s: CharSequence?, start: Int, before: Int, count: Int
                     ) {
                         searchQuery = s?.toString()?.trim() ?: ""
-                        renderChannelItems()
+                        scheduleChannelFilter()
                     }
 
-                    override fun afterTextChanged(s: android.text.Editable?) {}
+                    override fun afterTextChanged(s: Editable?) {}
                 })
             }
 
@@ -513,7 +520,42 @@ class MainActivity : Activity() {
         errorText.visibility = View.VISIBLE
     }
 
-    // LOAD PLAYLIST FROM SERVER
+    // SEARCH DEBOUNCE + BACKGROUND FILTER
+    private fun scheduleChannelFilter() {
+        pendingSearch?.let { mainHandler.removeCallbacks(it) }
+
+        val generation = searchGeneration.incrementAndGet()
+        val query = searchQuery
+        val category = selectedCategory
+
+        val task = Runnable {
+            searchExecutor.execute {
+                val result = channels.filter { channel ->
+                    val categoryMatch =
+                        category == "All Channels" ||
+                        channel.category == category
+
+                    val searchMatch =
+                        query.isBlank() ||
+                        channel.name.contains(query, ignoreCase = true)
+
+                    categoryMatch && searchMatch
+                }
+
+                mainHandler.post {
+                    if (generation != searchGeneration.get()) return@post
+
+                    channelsForDisplay = result.toMutableList()
+                    channelAdapter.notifyDataSetChanged()
+                    updateStats()
+                }
+            }
+        }
+
+        pendingSearch = task
+        mainHandler.postDelayed(task, 350)
+    }
+
     private fun loadPlaylist(address: String) {
         if (loadingPlaylist) {
             Toast.makeText(this, "Already updating...", Toast.LENGTH_SHORT).show()
@@ -521,7 +563,6 @@ class MainActivity : Activity() {
         }
 
         loadingPlaylist = true
-
         status.text = "CONNECTING TO SERVER..."
         errorText.visibility = View.GONE
 
@@ -636,7 +677,6 @@ class MainActivity : Activity() {
         return result
     }
 
-    // SAVE CHANNELS ON DEVICE
     private fun saveCachedChannels(list: List<Channel>) {
         try {
             val array = JSONArray()
@@ -655,7 +695,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // READ SAVED CHANNELS
     private fun readCachedChannels(): MutableList<Channel> {
         val result = mutableListOf<Channel>()
 
@@ -738,24 +777,7 @@ class MainActivity : Activity() {
             categoryBar.addView(button, params)
         }
 
-        renderChannelItems()
-    }
-
-    private fun renderChannelItems() {
-        channelsForDisplay = channels.filter {
-            val categoryMatch =
-                selectedCategory == "All Channels" ||
-                it.category == selectedCategory
-
-            val searchMatch =
-                searchQuery.isBlank() ||
-                it.name.contains(searchQuery, true)
-
-            categoryMatch && searchMatch
-        }.toMutableList()
-
-        channelAdapter.notifyDataSetChanged()
-        updateStats()
+        scheduleChannelFilter()
     }
 
     private fun updateStats() {
@@ -767,7 +789,6 @@ class MainActivity : Activity() {
             "SHOWING ${channelsForDisplay.size}"
     }
 
-    // DOWNLOAD CHANNEL LOGOS
     private fun loadLogo(url: String, imageView: ImageView) {
         if (url.isBlank()) {
             imageView.setImageDrawable(null)
@@ -814,6 +835,7 @@ class MainActivity : Activity() {
     }
 
     private inner class ChannelAdapter : android.widget.BaseAdapter() {
+
         override fun getCount() = channelsForDisplay.size
 
         override fun getItem(position: Int) = channelsForDisplay[position]
@@ -825,6 +847,8 @@ class MainActivity : Activity() {
             convertView: View?,
             parent: ViewGroup?
         ): View {
+            val channel = getItem(position)
+
             val row = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -847,8 +871,6 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), 0, 0, 0)
             }
-
-            val channel = getItem(position)
 
             val name = TextView(this@MainActivity).apply {
                 text = channel.name
@@ -900,6 +922,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        pendingSearch?.let { mainHandler.removeCallbacks(it) }
+        searchGeneration.incrementAndGet()
+        searchExecutor.shutdownNow()
+
         if (::playerView.isInitialized) {
             playerView.player = null
         }
