@@ -32,6 +32,14 @@ data class Channel(
 
 class MainActivity : Activity() {
 
+    companion object {
+        private const val ACTIVATION_CODE = "test1"
+
+        // Server configured for testing
+        private const val SERVER_URL =
+            "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
+    }
+
     private lateinit var root: LinearLayout
     private lateinit var categoryBar: LinearLayout
     private lateinit var channelList: ListView
@@ -102,12 +110,10 @@ class MainActivity : Activity() {
 
         createInterface()
 
-        val savedUrl = prefs.getString("playlist_url", null)
-
-        if (savedUrl.isNullOrBlank()) {
-            showServerDialog()
+        if (prefs.getBoolean("activated", false)) {
+            loadPlaylist(SERVER_URL)
         } else {
-            loadPlaylist(savedUrl)
+            showActivationDialog()
         }
     }
 
@@ -174,19 +180,21 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        val serverButton = TextView(this).apply {
-            text = "⚙"
-            textSize = 23f
+        // REFRESH BUTTON
+        val refreshButton = TextView(this).apply {
+            text = "↻"
+            textSize = 25f
             gravity = Gravity.CENTER
             setTextColor(white)
             background = rounded(itemColor, 12)
+
             setOnClickListener {
-                showServerDialog()
+                loadPlaylist(SERVER_URL)
             }
         }
 
         header.addView(
-            serverButton,
+            refreshButton,
             LinearLayout.LayoutParams(dp(45), dp(43))
         )
 
@@ -195,7 +203,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-1, dp(58))
         )
 
-        // STATUS AND STATISTICS
+        // STATUS
         status = TextView(this).apply {
             text = "CONNECTING TO SERVER..."
             textSize = 11f
@@ -224,7 +232,7 @@ class MainActivity : Activity() {
 
         root.addView(errorText)
 
-        // LARGE VIDEO PLAYER
+        // VIDEO PLAYER
         playerView = PlayerView(this).apply {
             player = this@MainActivity.player
             useController = true
@@ -250,7 +258,6 @@ class MainActivity : Activity() {
 
         if (wideLayout) {
 
-            // LEFT CATEGORY SIDEBAR
             val sidebar = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -322,7 +329,7 @@ class MainActivity : Activity() {
 
             content.addView(
                 channelPanel,
-                LinearLayout.LayoutParams( -1, 0, 1f)
+                LinearLayout.LayoutParams(-1, 0, 1f)
             )
         }
 
@@ -414,38 +421,50 @@ class MainActivity : Activity() {
         return panelLayout
     }
 
-    private fun showServerDialog() {
+    // ACTIVATION SCREEN
+    private fun showActivationDialog() {
 
         val input = EditText(this).apply {
-            hint = "Paste M3U playlist URL"
+            hint = "Enter activation code"
             inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_URI
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
-            setText(prefs.getString("playlist_url", ""))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
-        AlertDialog.Builder(this)
-            .setTitle("Connect IPTV Server")
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("SAMIR TV")
+            .setMessage("Enter your activation code to continue.")
             .setView(input)
-            .setPositiveButton("Connect") { _, _ ->
-
-                val address = input.text.toString().trim()
-
-                if (address.startsWith("http://") ||
-                    address.startsWith("https://")) {
-
-                    prefs.edit()
-                        .putString("playlist_url", address)
-                        .apply()
-
-                    loadPlaylist(address)
-
-                } else {
-                    showError("Invalid server URL")
-                }
+            .setCancelable(false)
+            .setPositiveButton("ACTIVATE", null)
+            .setNegativeButton("EXIT") { _, _ ->
+                finish()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener {
+
+                    val code = input.text.toString().trim()
+
+                    if (code == ACTIVATION_CODE) {
+
+                        prefs.edit()
+                            .putBoolean("activated", true)
+                            .apply()
+
+                        dialog.dismiss()
+                        loadPlaylist(SERVER_URL)
+
+                    } else {
+                        input.error = "Incorrect activation code"
+                    }
+                }
+        }
+
+        dialog.show()
     }
 
     private fun showError(message: String) {
@@ -454,7 +473,7 @@ class MainActivity : Activity() {
         errorText.visibility = View.VISIBLE
     }
 
-    // Original working playlist reader
+    // LOAD PLAYLIST FROM BUILT-IN SERVER
     private fun loadPlaylist(address: String) {
 
         runOnUiThread {
