@@ -35,6 +35,7 @@ import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -50,6 +51,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -67,9 +69,9 @@ class MainActivity : Activity() {
     companion object {
         private const val TAG = "SAMIR_TV"
         private const val LOGO_TAG = "SAMIR_LOGO"
-        private const val ACTIVATION_CODE = "0000"
+        private const val ACTIVATION_CODE = "test1"
         private const val SERVER_URL =
-            "http://samirvtpi.xyz/get.php?username=Z399N8U&password=9J5YRFF&type=m3u_plus&output=mpegts"
+            "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
         private const val WHATSAPP_URL = "https://wa.me/32492865905"
         private const val WHATSAPP_LABEL = "Contact sur WhatsApp"
 
@@ -77,7 +79,7 @@ class MainActivity : Activity() {
         private const val MAX_CACHE_CHANNELS = 1_000_000
         private const val PROGRESS_STEP_LINES = 25_000
         private const val KEY_FULLSCREEN = "is_fullscreen"
-        private const val SEARCH_DEBOUNCE_MS = 250L
+        private const val SEARCH_DEBOUNCE_MS = 40L
 
         private val LOGO_REGEX = Regex("""tvg-logo=["']([^"']*)["']""")
         private val CATEGORY_REGEX = Regex("""group-title=["']([^"']*)["']""")
@@ -1078,11 +1080,17 @@ class MainActivity : Activity() {
                 setPadding(dp(12), 0, dp(12), 0)
                 background = rounded(itemColor, 10)
                 inputType = InputType.TYPE_CLASS_TEXT
+                imeOptions = EditorInfo.IME_ACTION_NONE
+
+                setOnEditorActionListener { _, _, _ ->
+                    renderChannelItemsAsync()
+                    true
+                }
 
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                        searchQuery = s?.toString()?.trim() ?: ""
+                        searchQuery = s?.toString()?.trimStart() ?: ""
                         scheduleChannelFilter()
                     }
                     override fun afterTextChanged(s: Editable?) {}
@@ -1125,6 +1133,68 @@ class MainActivity : Activity() {
         errorText.visibility = View.VISIBLE
     }
 
+    private fun resolveHostViaDoh(host: String): String? {
+        val endpoints = listOf(
+            "https://dns.google/resolve?name=$host&type=A",
+            "https://cloudflare-dns.com/dns-query?name=$host&type=A"
+        )
+        for (endpoint in endpoints) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/dns-json")
+                }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val match = Regex(""""data"\s*:\s*"(\d+\.\d+\.\d+\.\d+)"""").find(body)
+                    if (match != null) return match.groupValues[1]
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return null
+    }
+
+    private fun openPlaylistConnection(address: String): HttpURLConnection {
+        val originalUrl = URL(address)
+        val directConn = (originalUrl.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20000
+            readTimeout = 90000
+            instanceFollowRedirects = true
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
+            setRequestProperty("Accept", "*/*")
+        }
+        try {
+            directConn.connect()
+            return directConn
+        } catch (e: UnknownHostException) {
+            directConn.disconnect()
+            val host = originalUrl.host
+            val resolvedIp = if (!host.isNullOrBlank()) resolveHostViaDoh(host) else null
+                ?: throw e
+
+            val portPart = if (originalUrl.port != -1) ":${originalUrl.port}" else ""
+            val filePart = originalUrl.file ?: ""
+            val ipUrl = URL("${originalUrl.protocol}://$resolvedIp$portPart$filePart")
+            return (ipUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20000
+                readTimeout = 90000
+                instanceFollowRedirects = true
+                requestMethod = "GET"
+                setRequestProperty("Host", host)
+                setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
+                setRequestProperty("Accept", "*/*")
+                connect()
+            }
+        }
+    }
+
     private fun loadPlaylist(address: String) {
         if (!loadingPlaylist.compareAndSet(false, true)) {
             Toast.makeText(this, "Already updating...", Toast.LENGTH_SHORT).show()
@@ -1141,14 +1211,7 @@ class MainActivity : Activity() {
         ioExecutor.execute {
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(address).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20000
-                    readTimeout = 90000
-                    instanceFollowRedirects = true
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
-                    setRequestProperty("Accept", "*/*")
-                }
+                connection = openPlaylistConnection(address)
 
                 val code = connection.responseCode
                 if (code !in 200..299) {
@@ -1382,7 +1445,7 @@ class MainActivity : Activity() {
                     for (channel in snapshot) {
                         val catOk = category == "All Channels" || channel.category == category
                         if (!catOk) continue
-                        val qOk = query.isBlank() || channel.name.contains(query, ignoreCase = true)
+                        val qOk = query.isBlank() || channel.name.startsWith(query, ignoreCase = true)
                         if (qOk) add(channel)
                     }
                 }
