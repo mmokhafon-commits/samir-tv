@@ -174,6 +174,7 @@ class MainActivity : Activity() {
     private lateinit var progressFill: View
     private lateinit var overlayLabel: TextView
     private var progressAnimator: ValueAnimator? = null
+    private var hideOverlayRunnable: Runnable? = null
     private var currentProgressFraction = 0f
 
     private var player: ExoPlayer? = null
@@ -380,16 +381,19 @@ class MainActivity : Activity() {
 
     private fun showBarLoading(visible: Boolean) {
         if (!::loadingOverlay.isInitialized) return
+        hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
+        hideOverlayRunnable = null
+
         if (visible) {
             loadingOverlay.visibility = View.VISIBLE
             setProgressFraction(0.08f, animate = false)
-            // تقدم ناعم مستمر حتى يمتلئ الشريط عند انتهاء الجلب
             progressAnimator?.cancel()
             progressAnimator = ValueAnimator.ofFloat(currentProgressFraction, 0.92f).apply {
                 duration = 9000L
                 interpolator = LinearInterpolator()
                 addUpdateListener { anim ->
-                    setProgressFraction(anim.animatedValue as Float, animate = false)
+                    val v = anim.animatedValue as? Float ?: return@addUpdateListener
+                    setProgressFraction(v, animate = false)
                 }
                 start()
             }
@@ -406,22 +410,24 @@ class MainActivity : Activity() {
             onComplete()
             return
         }
+        hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
         progressAnimator?.cancel()
         progressAnimator = ValueAnimator.ofFloat(currentProgressFraction, 1f).apply {
-            duration = 260L
+            duration = 250L
             interpolator = LinearInterpolator()
             addUpdateListener { anim ->
-                setProgressFraction(anim.animatedValue as Float, animate = false)
+                val v = anim.animatedValue as? Float ?: return@addUpdateListener
+                setProgressFraction(v, animate = false)
             }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    loadingOverlay.visibility = View.GONE
-                    setProgressFraction(0f, animate = false)
-                    onComplete()
-                }
-            })
             start()
         }
+        val task = Runnable {
+            loadingOverlay.visibility = View.GONE
+            setProgressFraction(0f, animate = false)
+            onComplete()
+        }
+        hideOverlayRunnable = task
+        mainHandler.postDelayed(task, 270L)
     }
 
     private fun setProgressFraction(fraction: Float, animate: Boolean) {
@@ -542,7 +548,6 @@ class MainActivity : Activity() {
         return BitmapDrawable(resources, bitmap)
     }
 
-    // لا يعيد التحميل من السيرفر تلقائياً؛ يقرأ الكاش المحلي فقط
     private fun openApplication() {
         status.text = "READY"
         updateLoadBannerState(loading = false, hasChannels = false)
@@ -1090,7 +1095,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.5")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.6")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -1306,7 +1311,7 @@ class MainActivity : Activity() {
             readTimeout = 8000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.5")
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.6")
         }
 
         val bytes = try {
@@ -1462,6 +1467,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
         progressAnimator?.cancel()
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
         if (::playerView.isInitialized) playerView.player = null
