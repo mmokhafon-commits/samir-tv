@@ -41,7 +41,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -67,7 +71,7 @@ class MainActivity : Activity() {
         private const val SERVER_URL =
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
         private const val WHATSAPP_URL = "https://wa.me/32492865905"
-        private const val WHATSAPP_LABEL = "Contact sur WhatsApp"
+        private const val WHATSAPP_LABEL = "Contact sur WhatsApp : +32492865905"
 
         private const val MAX_PARSE_CHANNELS = 1_000_000
         private const val MAX_CACHE_CHANNELS = 1_000_000
@@ -229,6 +233,9 @@ class MainActivity : Activity() {
     }
 
     private val cacheFile: File
+        get() = File(filesDir, "samir_channels_cache.bin")
+
+    private val legacyCacheFile: File
         get() = File(filesDir, "samir_channels_cache.tsv")
 
     private fun dp(value: Int): Int =
@@ -532,15 +539,15 @@ class MainActivity : Activity() {
     }
 
     private fun openApplication() {
-        status.text = "LOADING SAVED CHANNELS..."
-        updateLoadBannerState(loading = false, hasChannels = false, textOverride = "LOADING SAVED...")
-        loadBannerButton.isEnabled = false
+        val hasLocalCache = cacheFile.exists() || legacyCacheFile.exists()
+        status.text = if (hasLocalCache) "READY" else "NO SAVED CHANNELS • TAP BANNER OR ↻ TO UPDATE"
+        updateLoadBannerState(loading = false, hasChannels = hasLocalCache)
         ioExecutor.execute {
             val cached = readCachedChannels()
             runOnUiThread {
                 if (cached.isNotEmpty()) {
                     setChannelsData(cached)
-                    status.text = "SAVED CHANNELS LOADED (${cached.size})"
+                    status.text = "SAVED CHANNELS (${cached.size})"
                     updateLoadBannerState(loading = false, hasChannels = true)
                 } else {
                     updateStats()
@@ -1266,17 +1273,15 @@ class MainActivity : Activity() {
     private fun saveCachedChannels(list: List<Channel>) {
         try {
             val tempFile = File(filesDir, "samir_channels_cache.tmp")
-            tempFile.bufferedWriter(Charsets.UTF_8).use { out ->
-                var written = 0
-                for (channel in list) {
-                    if (written >= MAX_CACHE_CHANNELS) break
-                    val safeName = channel.name.replace("\t", " ")
-                    val safeLogo = channel.logo.replace("\t", "")
-                    val safeCat = channel.category.replace("\t", " ")
-                    val safeUrl = channel.url.replace("\t", "")
-                    out.write("$safeName\t$safeLogo\t$safeCat\t$safeUrl")
-                    out.newLine()
-                    written++
+            DataOutputStream(BufferedOutputStream(tempFile.outputStream(), 65536)).use { out ->
+                val count = minOf(list.size, MAX_CACHE_CHANNELS)
+                out.writeInt(count)
+                for (i in 0 until count) {
+                    val ch = list[i]
+                    out.writeUTF(ch.name)
+                    out.writeUTF(ch.logo)
+                    out.writeUTF(ch.category)
+                    out.writeUTF(ch.url)
                 }
             }
             if (cacheFile.exists()) cacheFile.delete()
@@ -1286,24 +1291,44 @@ class MainActivity : Activity() {
     }
 
     private fun readCachedChannels(): MutableList<Channel> {
+        if (cacheFile.exists()) {
+            try {
+                DataInputStream(BufferedInputStream(cacheFile.inputStream(), 65536)).use { inp ->
+                    val count = inp.readInt().coerceIn(0, MAX_CACHE_CHANNELS)
+                    val result = ArrayList<Channel>(count)
+                    for (i in 0 until count) {
+                        val name = inp.readUTF()
+                        val logo = inp.readUTF()
+                        val category = inp.readUTF()
+                        val url = inp.readUTF()
+                        result.add(Channel(name, logo, category, url))
+                    }
+                    return result
+                }
+            } catch (_: Exception) {
+                cacheFile.delete()
+            }
+        }
+
         val result = ArrayList<Channel>(2048)
         try {
-            if (!cacheFile.exists()) return result
-            cacheFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+            if (!legacyCacheFile.exists()) return result
+            legacyCacheFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (line in lines) {
                     if (result.size >= MAX_CACHE_CHANNELS) break
                     val parts = line.split('\t')
                     if (parts.size >= 4) {
-                        val name = parts[0]
-                        val logo = parts[1]
-                        val url = parts[3]
-                        val category = inferCategory(parts[2], name, url, fromCache = true)
-                        result.add(Channel(name, logo, category, url))
+                        val category = inferCategory(parts[2], parts[0], parts[3], fromCache = true)
+                        result.add(Channel(parts[0], parts[1], category, parts[3]))
                     }
                 }
             }
+            if (result.isNotEmpty()) {
+                saveCachedChannels(result)
+                legacyCacheFile.delete()
+            }
         } catch (_: Exception) {
-            cacheFile.delete()
+            legacyCacheFile.delete()
         }
         return result
     }
