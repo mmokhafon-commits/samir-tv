@@ -2,6 +2,7 @@ package com.samir.tv
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -40,6 +41,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -65,6 +67,8 @@ class MainActivity : Activity() {
         private const val ACTIVATION_CODE = "test1"
         private const val SERVER_URL =
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
+        private const val ADS_CONFIG_URL =
+            "https://gist.githubusercontent.com/mmokhafon-commits/273d6d517ad30d4e5ed67cce87fdcca7/raw/d118db7a4d9a3272a4cba1a4d8d933d16bf93c6f/ads.json"
 
         private const val MAX_PARSE_CHANNELS = 1_000_000
         private const val MAX_CACHE_CHANNELS = 1_000_000
@@ -160,6 +164,7 @@ class MainActivity : Activity() {
     private lateinit var playerView: PlayerView
     private lateinit var status: TextView
     private lateinit var stats: TextView
+    private lateinit var adBanner: TextView
     private lateinit var errorText: TextView
     private lateinit var searchBox: EditText
     private lateinit var channelAdapter: ChannelAdapter
@@ -185,6 +190,7 @@ class MainActivity : Activity() {
     private var searchQuery = ""
     private var wideLayout = false
     private var fullscreen = false
+    private var adBannerVisibleFromConfig = false
     private var topInset = 0
     private var bottomInset = 0
     private var leftInset = 0
@@ -321,6 +327,7 @@ class MainActivity : Activity() {
             } else {
                 updateLoadBannerState(loading = loadingPlaylist.get(), hasChannels = false)
             }
+            fetchAdBanner()
         }
     }
 
@@ -527,6 +534,7 @@ class MainActivity : Activity() {
     }
 
     private fun openApplication() {
+        fetchAdBanner()
         status.text = "LOADING SAVED CHANNELS..."
         updateLoadBannerState(loading = false, hasChannels = false, textOverride = "LOADING SAVED...")
         loadBannerButton.isEnabled = false
@@ -542,6 +550,59 @@ class MainActivity : Activity() {
                     status.text = "NO SAVED CHANNELS • TAP BANNER OR ↻ TO UPDATE"
                     updateLoadBannerState(loading = false, hasChannels = false)
                 }
+            }
+        }
+    }
+
+    private fun fetchAdBanner(configUrl: String = ADS_CONFIG_URL) {
+        if (!::adBanner.isInitialized) return
+        ioExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(configUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IOException("HTTP $code")
+                }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                val enabled = json.optBoolean("enabled", false)
+                val text = json.optString("text", "Offer: activate now").trim()
+                val url = json.optString("url", "").trim()
+
+                runOnUiThread {
+                    if (!enabled || url.isBlank() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+                        adBannerVisibleFromConfig = false
+                        adBanner.visibility = View.GONE
+                    } else {
+                        adBannerVisibleFromConfig = true
+                        adBanner.text = if (text.isNotBlank()) text else "Offer: activate now"
+                        adBanner.setOnClickListener {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed opening ad URL: ${e.message}")
+                            }
+                        }
+                        if (!fullscreen) {
+                            adBanner.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Ad banner fetch failed: ${e.message}")
+                runOnUiThread {
+                    adBannerVisibleFromConfig = false
+                    adBanner.visibility = View.GONE
+                }
+            } finally {
+                conn?.disconnect()
             }
         }
     }
@@ -725,6 +786,28 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(2), dp(8), dp(7))
         }
         root.addView(stats)
+
+        adBanner = TextView(this).apply {
+            visibility = if (adBannerVisibleFromConfig) View.VISIBLE else View.GONE
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 39, 64))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.argb(140, 0, 145, 255))
+            }
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        root.addView(
+            adBanner,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(dp(2), 0, dp(2), dp(6))
+            }
+        )
 
         loadBannerButton = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -947,6 +1030,12 @@ class MainActivity : Activity() {
         applyRootPadding()
         for (i in 0 until root.childCount) {
             root.getChildAt(i).visibility = View.VISIBLE
+        }
+        if (::adBanner.isInitialized) {
+            adBanner.visibility = if (adBannerVisibleFromConfig) View.VISIBLE else View.GONE
+        }
+        if (::errorText.isInitialized && errorText.text.isNullOrBlank()) {
+            errorText.visibility = View.GONE
         }
         updateLoadBannerState(loading = loadingPlaylist.get(), hasChannels = channels.isNotEmpty())
         playerView.layoutParams = LinearLayout.LayoutParams(-1, 0, 1.15f).apply {
