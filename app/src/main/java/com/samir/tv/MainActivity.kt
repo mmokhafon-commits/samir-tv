@@ -58,7 +58,7 @@ class MainActivity : Activity() {
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
 
         private const val MAX_PARSE_CHANNELS = 1_000_000
-        private const val MAX_CACHE_CHANNELS = 60_000
+        private const val MAX_CACHE_CHANNELS = 1_000_000
         private const val PROGRESS_STEP_LINES = 25_000
         private const val KEY_FULLSCREEN = "is_fullscreen"
         private const val SEARCH_DEBOUNCE_MS = 250L
@@ -251,15 +251,18 @@ class MainActivity : Activity() {
             cornerRadius = dp(radius).toFloat()
         }
 
+    // لا يعيد التحميل من السيرفر تلقائياً؛ يقرأ الكاش المحلي فقط
     private fun openApplication() {
+        status.text = "LOADING SAVED CHANNELS..."
         ioExecutor.execute {
             val cached = readCachedChannels()
             runOnUiThread {
                 if (cached.isNotEmpty()) {
                     setChannelsData(cached)
-                    status.text = "SAVED CHANNELS LOADED"
+                    status.text = "SAVED CHANNELS LOADED (${cached.size})"
                 } else {
-                    loadPlaylist(SERVER_URL)
+                    updateStats()
+                    status.text = "NO SAVED CHANNELS • TAP ↻ TO UPDATE"
                 }
             }
         }
@@ -359,7 +362,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(white)
             background = rounded(itemColor, 12)
-            setOnClickListener { loadPlaylist(SERVER_URL) }
+            setOnClickListener { confirmManualRefresh() }
         }
         header.addView(refreshButton, LinearLayout.LayoutParams(dp(45), dp(43)))
 
@@ -466,6 +469,19 @@ class MainActivity : Activity() {
 
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1.8f))
         setContentView(root)
+    }
+
+    private fun confirmManualRefresh() {
+        if (channels.isEmpty()) {
+            loadPlaylist(SERVER_URL)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Update Channels")
+            .setMessage("Download the latest playlist from the server now?")
+            .setPositiveButton("UPDATE") { _, _ -> loadPlaylist(SERVER_URL) }
+            .setNegativeButton("CANCEL", null)
+            .show()
     }
 
     private fun toggleFullscreen() {
@@ -639,7 +655,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.8")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.9")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -736,19 +752,23 @@ class MainActivity : Activity() {
     }
 
     private fun saveCachedChannels(list: List<Channel>) {
-        if (list.size > MAX_CACHE_CHANNELS) return
-
         try {
-            cacheFile.bufferedWriter(Charsets.UTF_8).use { out ->
+            val tempFile = File(filesDir, "samir_channels_cache.tmp")
+            tempFile.bufferedWriter(Charsets.UTF_8).use { out ->
+                var written = 0
                 for (channel in list) {
+                    if (written >= MAX_CACHE_CHANNELS) break
                     val safeName = channel.name.replace("\t", " ")
                     val safeLogo = channel.logo.replace("\t", "")
                     val safeCat = channel.category.replace("\t", " ")
                     val safeUrl = channel.url.replace("\t", "")
                     out.write("$safeName\t$safeLogo\t$safeCat\t$safeUrl")
                     out.newLine()
+                    written++
                 }
             }
+            if (cacheFile.exists()) cacheFile.delete()
+            tempFile.renameTo(cacheFile)
         } catch (_: Exception) {
         }
     }
@@ -851,7 +871,7 @@ class MainActivity : Activity() {
             readTimeout = 8000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.8")
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.9")
         }
 
         val bytes = try {
