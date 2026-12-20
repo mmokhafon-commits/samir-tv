@@ -58,7 +58,6 @@ class MainActivity : AppCompatActivity() {
         private const val USERNAME = "EQMW7Q3"
         private const val PASSWORD = "ZDQUPR0"
 
-        // سقف آمن لتفادي OutOfMemoryError مع القوائم الضخمة
         private const val MAX_PARSE_CHANNELS = 200_000
         private const val MAX_CACHE_CHANNELS = 200_000
         private const val MAX_DISPLAY_CHANNELS = 2_000
