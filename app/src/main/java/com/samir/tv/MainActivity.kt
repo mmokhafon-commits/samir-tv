@@ -41,7 +41,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -67,15 +66,14 @@ class MainActivity : Activity() {
         private const val ACTIVATION_CODE = "test1"
         private const val SERVER_URL =
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
-        private const val ADS_CONFIG_URL =
-            "https://gist.githubusercontent.com/mmokhafon-commits/273d6d517ad30d4e5ed67cce87fdcca7/raw/d118db7a4d9a3272a4cba1a4d8d933d16bf93c6f/ads.json"
+        private const val WHATSAPP_URL = "https://wa.me/32492865905"
+        private const val WHATSAPP_LABEL = "Contact sur WhatsApp : +32492865905"
 
         private const val MAX_PARSE_CHANNELS = 1_000_000
         private const val MAX_CACHE_CHANNELS = 1_000_000
         private const val PROGRESS_STEP_LINES = 25_000
         private const val KEY_FULLSCREEN = "is_fullscreen"
         private const val SEARCH_DEBOUNCE_MS = 250L
-        private const val BANNER_ROTATE_MS = 5000L
 
         private val LOGO_REGEX = Regex("""tvg-logo=["']([^"']*)["']""")
         private val CATEGORY_REGEX = Regex("""group-title=["']([^"']*)["']""")
@@ -165,7 +163,7 @@ class MainActivity : Activity() {
     private lateinit var playerView: PlayerView
     private lateinit var status: TextView
     private lateinit var stats: TextView
-    private lateinit var adBanner: TextView
+    private lateinit var whatsappBanner: TextView
     private lateinit var errorText: TextView
     private lateinit var searchBox: EditText
     private lateinit var channelAdapter: ChannelAdapter
@@ -192,14 +190,6 @@ class MainActivity : Activity() {
     private var wideLayout = false
     private var fullscreen = false
 
-    private var adBannerVisibleFromConfig = false
-    private var adUrl: String = ""
-    private var adTexts: List<String> = emptyList()
-    private var adTextIndex: Int = 0
-    private var adAutoExternalOnChannel: Boolean = false
-    private var adEveryNChannels: Int = 5
-    private var channelClicksCount: Int = 0
-
     private var topInset = 0
     private var bottomInset = 0
     private var leftInset = 0
@@ -209,16 +199,6 @@ class MainActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingSearchRunnable: Runnable? = null
-
-    private val bannerRotateRunnable = object : Runnable {
-        override fun run() {
-            if (::adBanner.isInitialized && adBannerVisibleFromConfig && adTexts.size > 1) {
-                adTextIndex = (adTextIndex + 1) % adTexts.size
-                adBanner.text = adTexts[adTextIndex]
-                mainHandler.postDelayed(this, BANNER_ROTATE_MS)
-            }
-        }
-    }
 
     private val ioExecutor = Executors.newFixedThreadPool(2)
     private val logoExecutor = Executors.newFixedThreadPool(4)
@@ -346,7 +326,6 @@ class MainActivity : Activity() {
             } else {
                 updateLoadBannerState(loading = loadingPlaylist.get(), hasChannels = false)
             }
-            fetchAdBanner()
         }
     }
 
@@ -553,7 +532,6 @@ class MainActivity : Activity() {
     }
 
     private fun openApplication() {
-        fetchAdBanner()
         status.text = "LOADING SAVED CHANNELS..."
         updateLoadBannerState(loading = false, hasChannels = false, textOverride = "LOADING SAVED...")
         loadBannerButton.isEnabled = false
@@ -573,87 +551,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openAdExternally() {
-        val target = adUrl.trim()
-        if (target.isBlank() || (!target.startsWith("http://") && !target.startsWith("https://"))) {
-            return
-        }
+    private fun openWhatsAppDirect() {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(WHATSAPP_URL)))
         } catch (e: Exception) {
-            Log.w(TAG, "Failed opening external ad URL: ${e.message}")
-        }
-    }
-
-    private fun fetchAdBanner(configUrl: String = ADS_CONFIG_URL) {
-        if (!::adBanner.isInitialized) return
-        ioExecutor.execute {
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (URL(configUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    instanceFollowRedirects = true
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
-                }
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IOException("HTTP $code")
-                }
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val json = JSONObject(body)
-                val enabled = json.optBoolean("enabled", false)
-                val text = json.optString("text", "Offer: activate now").trim()
-                val url = json.optString("url", "").trim()
-                val autoExternal = json.optBoolean("auto_external_on_channel", false)
-                val everyN = json.optInt("every_n_channels", 5).coerceIn(2, 20)
-
-                val textsList = mutableListOf<String>()
-                json.optJSONArray("texts")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optString(i, "").trim()
-                        if (item.isNotBlank()) textsList.add(item)
-                    }
-                }
-                if (textsList.isEmpty() && text.isNotBlank()) {
-                    textsList.add(text)
-                }
-
-                runOnUiThread {
-                    mainHandler.removeCallbacks(bannerRotateRunnable)
-                    if (!enabled || url.isBlank() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
-                        adBannerVisibleFromConfig = false
-                        adUrl = ""
-                        adTexts = emptyList()
-                        adBanner.visibility = View.GONE
-                    } else {
-                        adBannerVisibleFromConfig = true
-                        adUrl = url
-                        adTexts = textsList
-                        adTextIndex = 0
-                        adAutoExternalOnChannel = autoExternal
-                        adEveryNChannels = everyN
-
-                        adBanner.text = adTexts.firstOrNull() ?: "Offer: activate now"
-                        adBanner.setOnClickListener { openAdExternally() }
-                        adBanner.visibility = if (fullscreen) View.GONE else View.VISIBLE
-
-                        if (adTexts.size > 1) {
-                            mainHandler.postDelayed(bannerRotateRunnable, BANNER_ROTATE_MS)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Ad banner fetch failed: ${e.message}")
-                runOnUiThread {
-                    mainHandler.removeCallbacks(bannerRotateRunnable)
-                    adBannerVisibleFromConfig = false
-                    adBanner.visibility = View.GONE
-                }
-            } finally {
-                conn?.disconnect()
-            }
+            Log.w(TAG, "Failed opening WhatsApp link: ${e.message}")
+            Toast.makeText(this, "Unable to open WhatsApp", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -964,9 +867,9 @@ class MainActivity : Activity() {
 
         root.addView(contentContainer, LinearLayout.LayoutParams(-1, 0, 1.8f))
 
-        adBanner = TextView(this).apply {
-            visibility = if (adBannerVisibleFromConfig) View.VISIBLE else View.GONE
-            text = adTexts.firstOrNull() ?: "Offer: activate now"
+        whatsappBanner = TextView(this).apply {
+            visibility = View.VISIBLE
+            text = WHATSAPP_LABEL
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -974,15 +877,15 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(24, 39, 64))
+                setColor(Color.rgb(22, 128, 76))
                 cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.argb(140, 0, 145, 255))
+                setStroke(dp(1), Color.argb(160, 110, 231, 168))
             }
             setPadding(dp(12), dp(9), dp(12), dp(9))
-            setOnClickListener { openAdExternally() }
+            setOnClickListener { openWhatsAppDirect() }
         }
         root.addView(
-            adBanner,
+            whatsappBanner,
             LinearLayout.LayoutParams(-1, -2).apply {
                 setMargins(dp(2), dp(6), dp(2), dp(2))
             }
@@ -1083,9 +986,6 @@ class MainActivity : Activity() {
         applyRootPadding()
         for (i in 0 until root.childCount) {
             root.getChildAt(i).visibility = View.VISIBLE
-        }
-        if (::adBanner.isInitialized) {
-            adBanner.visibility = if (adBannerVisibleFromConfig) View.VISIBLE else View.GONE
         }
         if (::errorText.isInitialized && errorText.text.isNullOrBlank()) {
             errorText.visibility = View.GONE
@@ -1628,16 +1528,6 @@ class MainActivity : Activity() {
                 prepare()
                 play()
             }
-
-            channelClicksCount++
-            if (
-                adBannerVisibleFromConfig &&
-                adAutoExternalOnChannel &&
-                channelClicksCount > 1 &&
-                channelClicksCount % adEveryNChannels == 0
-            ) {
-                mainHandler.postDelayed({ openAdExternally() }, 600L)
-            }
         } catch (e: Exception) {
             showError("Playback error: ${e.message}")
         }
@@ -1650,7 +1540,6 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
-        mainHandler.removeCallbacks(bannerRotateRunnable)
         updateMediaPlayer?.release()
         updateMediaPlayer = null
         if (::playerView.isInitialized) playerView.player = null
