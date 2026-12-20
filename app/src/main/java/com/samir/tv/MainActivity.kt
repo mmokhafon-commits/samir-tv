@@ -67,11 +67,9 @@ class MainActivity : Activity() {
     companion object {
         private const val TAG = "SAMIR_TV"
         private const val LOGO_TAG = "SAMIR_LOGO"
-        private const val ACTIVATION_CODE = "2323"
+        private const val ACTIVATION_CODE = "0000"
         private const val SERVER_URL =
-            "http://samirvtpi.xyz/get.php?username=Z399N8U
-        &password=9J5YRFF
-        &type=m3u&output=mpegts"
+            "http://samirvtpi.xyz/get.php?username=Z399N8U&password=9J5YRFF&type=m3u_plus&output=mpegts"
         private const val WHATSAPP_URL = "https://wa.me/32492865905"
         private const val WHATSAPP_LABEL = "Contact sur WhatsApp"
 
