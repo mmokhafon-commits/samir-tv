@@ -1297,7 +1297,7 @@ class MainActivity : Activity() {
                         val name = parts[0]
                         val logo = parts[1]
                         val url = parts[3]
-                        val category = inferCategory(parts[2], name, url, fromCache = false)
+                        val category = inferCategory(parts[2], name, url, fromCache = true)
                         result.add(Channel(name, logo, category, url))
                     }
                 }
@@ -1350,13 +1350,16 @@ class MainActivity : Activity() {
         val gen = filterGeneration.incrementAndGet()
 
         ioExecutor.execute {
-            val filtered = ArrayList<Channel>(if (query.isBlank()) 2048 else 512)
-            for (channel in snapshot) {
-                val catOk = category == "All Channels" || channel.category == category
-                if (!catOk) continue
-                val qOk = query.isBlank() || channel.name.contains(query, ignoreCase = true)
-                if (qOk) {
-                    filtered.add(channel)
+            val filtered: List<Channel> = if (category == "All Channels" && query.isBlank()) {
+                snapshot
+            } else {
+                ArrayList<Channel>(512).apply {
+                    for (channel in snapshot) {
+                        val catOk = category == "All Channels" || channel.category == category
+                        if (!catOk) continue
+                        val qOk = query.isBlank() || channel.name.contains(query, ignoreCase = true)
+                        if (qOk) add(channel)
+                    }
                 }
             }
 
