@@ -167,10 +167,10 @@ class MainActivity : Activity() {
     private lateinit var loadBannerProgress: ProgressBar
 
     private lateinit var contentContainer: FrameLayout
-    private lateinit var loadingOverlay: FrameLayout
-    private lateinit var progressTrack: FrameLayout
-    private lateinit var progressFill: View
-    private lateinit var overlayLabel: TextView
+    private lateinit var loadingOverlay: LinearLayout
+    private lateinit var overlayTitle: TextView
+    private lateinit var overlayCount: TextView
+    private lateinit var overlayProgress: ProgressBar
 
     private var player: ExoPlayer? = null
     private var channels: MutableList<Channel> = mutableListOf()
@@ -353,20 +353,20 @@ class MainActivity : Activity() {
             setStroke(dp(1), Color.argb(120, 175, 224, 255))
         }
 
-    private fun updateLoadBannerState(loading: Boolean, hasChannels: Boolean) {
+    private fun updateLoadBannerState(loading: Boolean, hasChannels: Boolean, textOverride: String? = null) {
         if (!::loadBannerButton.isInitialized) return
         if (loading) {
             loadBannerButton.visibility = View.VISIBLE
             loadBannerButton.isEnabled = false
             loadBannerButton.background = bannerBackground(true)
             loadBannerProgress.visibility = View.VISIBLE
-            loadBannerLabel.text = "loading..."
+            loadBannerLabel.text = textOverride ?: "LOADING CHANNELS..."
         } else if (!hasChannels) {
             loadBannerButton.visibility = View.VISIBLE
             loadBannerButton.isEnabled = true
             loadBannerButton.background = bannerBackground(false)
             loadBannerProgress.visibility = View.GONE
-            loadBannerLabel.text = "↻  LOAD CHANNELS FROM SERVER"
+            loadBannerLabel.text = textOverride ?: "↻  LOAD CHANNELS FROM SERVER"
         } else {
             loadBannerButton.visibility = View.GONE
             loadBannerButton.isEnabled = true
@@ -374,28 +374,24 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun setBarProgress(fraction: Float) {
-        if (!::progressTrack.isInitialized || !::progressFill.isInitialized) return
-        val clamped = fraction.coerceIn(0f, 1f)
-        progressTrack.post {
-            val totalWidth = progressTrack.width
-            if (totalWidth > 0) {
-                val innerPad = dp(4)
-                val usable = (totalWidth - innerPad * 2).coerceAtLeast(0)
-                val targetW = (usable * clamped).toInt().coerceAtLeast(if (clamped > 0f) dp(18) else 0)
-                val lp = progressFill.layoutParams as? FrameLayout.LayoutParams
-                if (lp != null && lp.width != targetW) {
-                    lp.width = targetW
-                    progressFill.layoutParams = lp
-                }
-            }
-        }
-    }
-
-    private fun showBarLoading(visible: Boolean) {
+    private fun setLoadingOverlay(
+        visible: Boolean,
+        titleText: String = "SYNCING PLAYLIST",
+        countText: String = "0 channels",
+        progressValue: Int? = null
+    ) {
         if (!::loadingOverlay.isInitialized) return
         loadingOverlay.visibility = if (visible) View.VISIBLE else View.GONE
-        setBarProgress(if (visible) 0.12f else 0f)
+        if (visible) {
+            overlayTitle.text = titleText
+            overlayCount.text = countText
+            if (progressValue != null) {
+                overlayProgress.isIndeterminate = false
+                overlayProgress.progress = progressValue.coerceIn(0, 100)
+            } else {
+                overlayProgress.isIndeterminate = true
+            }
+        }
     }
 
     private fun exitFullscreenButtonBackground(): GradientDrawable =
@@ -493,20 +489,21 @@ class MainActivity : Activity() {
         return BitmapDrawable(resources, bitmap)
     }
 
+    // لا يعيد التحميل من السيرفر تلقائياً؛ يقرأ الكاش المحلي فقط
     private fun openApplication() {
-        status.text = "READY"
-        updateLoadBannerState(loading = false, hasChannels = false)
+        status.text = "LOADING SAVED CHANNELS..."
+        updateLoadBannerState(loading = false, hasChannels = false, textOverride = "LOADING SAVED...")
         loadBannerButton.isEnabled = false
         ioExecutor.execute {
             val cached = readCachedChannels()
             runOnUiThread {
                 if (cached.isNotEmpty()) {
                     setChannelsData(cached)
-                    status.text = "SAVED (${cached.size})"
+                    status.text = "SAVED CHANNELS LOADED (${cached.size})"
                     updateLoadBannerState(loading = false, hasChannels = true)
                 } else {
                     updateStats()
-                    status.text = "NO SAVED CHANNELS"
+                    status.text = "NO SAVED CHANNELS • TAP BANNER OR ↻ TO UPDATE"
                     updateLoadBannerState(loading = false, hasChannels = false)
                 }
             }
@@ -523,10 +520,12 @@ class MainActivity : Activity() {
         val norm = normalizeBouquetName(raw)
         if (norm.isBlank()) return null
 
+        // مطابقة مباشرة أولاً
         for (bouquet in PANEL_BOUQUETS) {
             if (norm == bouquet) return bouquet
         }
 
+        // مطابقة بادئة VOD / SRS
         if (norm.startsWith("VOD")) {
             return when {
                 norm.contains("ARAB") -> "VOD | ARABIC"
@@ -550,6 +549,7 @@ class MainActivity : Activity() {
             }
         }
 
+        // مطابقة باقات معروفة بدون تداخل
         for (bouquet in PANEL_BOUQUETS) {
             if (norm.startsWith(bouquet) || norm.endsWith(bouquet)) {
                 return bouquet
@@ -807,51 +807,56 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    private fun createLoadingOverlay(): FrameLayout {
-        loadingOverlay = FrameLayout(this).apply {
+    private fun createLoadingOverlay(): LinearLayout {
+        loadingOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
             visibility = View.GONE
             isClickable = true
             isFocusable = true
-            setBackgroundColor(Color.rgb(16, 16, 16))
+            setBackgroundColor(Color.argb(225, 10, 15, 27))
+            setPadding(dp(24), dp(24), dp(24), dp(24))
         }
 
-        val centerBox = LinearLayout(this).apply {
+        val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(28), dp(24), dp(28), dp(24))
-        }
-
-        progressTrack = FrameLayout(this).apply {
+            setPadding(dp(22), dp(22), dp(22), dp(22))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(20, 24, 21))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(2), Color.rgb(74, 222, 128))
-            }
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-
-        progressFill = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.rgb(217, 249, 110), Color.rgb(22, 163, 74))
-            ).apply {
+                setColor(panel)
                 cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(140, 0, 145, 255))
             }
         }
-        progressTrack.addView(progressFill, FrameLayout.LayoutParams(dp(18), -1))
 
-        centerBox.addView(progressTrack, LinearLayout.LayoutParams(-1, dp(36)))
-
-        overlayLabel = TextView(this).apply {
-            text = "loading..."
-            textSize = 20f
-            setTextColor(Color.WHITE)
+        overlayTitle = TextView(this).apply {
+            text = "SYNCING PLAYLIST"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            setTextColor(white)
             gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
         }
-        centerBox.addView(overlayLabel)
+        card.addView(overlayTitle)
 
-        loadingOverlay.addView(centerBox, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        overlayCount = TextView(this).apply {
+            text = "Preparing server stream..."
+            textSize = 12f
+            setTextColor(muted)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(14))
+        }
+        card.addView(overlayCount)
+
+        overlayProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+            progressTintList = android.content.res.ColorStateList.valueOf(blue)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(itemColor)
+        }
+        card.addView(overlayProgress, LinearLayout.LayoutParams(-1, dp(8)))
+
+        loadingOverlay.addView(card, LinearLayout.LayoutParams(-1, -2))
         return loadingOverlay
     }
 
@@ -1025,12 +1030,14 @@ class MainActivity : Activity() {
 
     private fun loadPlaylist(address: String) {
         if (!loadingPlaylist.compareAndSet(false, true)) {
+            Toast.makeText(this, "Already updating...", Toast.LENGTH_SHORT).show()
             return
         }
 
+        status.text = "CONNECTING TO SERVER..."
         errorText.visibility = View.GONE
-        updateLoadBannerState(loading = true, hasChannels = channels.isNotEmpty())
-        showBarLoading(true)
+        updateLoadBannerState(loading = true, hasChannels = channels.isNotEmpty(), textOverride = "CONNECTING TO SERVER...")
+        setLoadingOverlay(true, "CONNECTING TO SERVER", "Downloading M3U playlist...", null)
 
         ioExecutor.execute {
             var connection: HttpURLConnection? = null
@@ -1040,7 +1047,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.7")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -1049,10 +1056,26 @@ class MainActivity : Activity() {
                     throw IOException("HTTP $code: ${connection.responseMessage}")
                 }
 
+                var reachedLimit = false
                 val result = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    parsePlaylist(reader, MAX_PARSE_CHANNELS) { count, _ ->
-                        val frac = (count.toFloat() / MAX_PARSE_CHANNELS.toFloat()).coerceIn(0.15f, 0.85f)
-                        runOnUiThread { setBarProgress(frac) }
+                    parsePlaylist(reader, MAX_PARSE_CHANNELS) { count, capped ->
+                        reachedLimit = capped
+                        val pct = ((count.toFloat() / MAX_PARSE_CHANNELS) * 100f).toInt().coerceIn(5, 85)
+                        runOnUiThread {
+                            val msg = if (capped) "CAPPED AT $count CHANNELS" else "READING PLAYLIST: $count"
+                            status.text = msg
+                            updateLoadBannerState(
+                                loading = true,
+                                hasChannels = channels.isNotEmpty(),
+                                textOverride = "LOADING... $count CHANNELS"
+                            )
+                            setLoadingOverlay(
+                                true,
+                                if (capped) "PLAYLIST CAPPED" else "READING CHANNELS",
+                                "$count channels parsed",
+                                pct
+                            )
+                        }
                     }
                 }
 
@@ -1060,33 +1083,40 @@ class MainActivity : Activity() {
                     throw IOException("No channels found in playlist.")
                 }
 
-                runOnUiThread { setBarProgress(0.92f) }
+                runOnUiThread {
+                    updateLoadBannerState(
+                        loading = true,
+                        hasChannels = channels.isNotEmpty(),
+                        textOverride = "SAVING CACHE..."
+                    )
+                    setLoadingOverlay(true, "SAVING CACHE", "Storing ${result.size} channels locally...", 94)
+                }
                 saveCachedChannels(result)
 
                 runOnUiThread {
-                    setBarProgress(1f)
                     selectedCategory = "All Channels"
                     searchQuery = ""
                     if (::searchBox.isInitialized) searchBox.setText("")
                     setChannelsData(result)
                     errorText.visibility = View.GONE
-                    status.text = "READY (${channels.size})"
+                    val capNote = if (reachedLimit) " (CAPPED)" else ""
+                    status.text = "SERVER CONNECTED • ${channels.size} CHANNELS$capNote"
                     loadingPlaylist.set(false)
                     updateLoadBannerState(loading = false, hasChannels = true)
-                    showBarLoading(false)
+                    setLoadingOverlay(false)
                 }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread {
                     loadingPlaylist.set(false)
                     updateLoadBannerState(loading = false, hasChannels = channels.isNotEmpty())
-                    showBarLoading(false)
+                    setLoadingOverlay(false)
                     showError("OutOfMemoryError: Playlist exceeded device memory.")
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     loadingPlaylist.set(false)
                     updateLoadBannerState(loading = false, hasChannels = channels.isNotEmpty())
-                    showBarLoading(false)
+                    setLoadingOverlay(false)
                     showError("${e.javaClass.simpleName}: ${e.message}")
                 }
             } finally {
@@ -1261,7 +1291,7 @@ class MainActivity : Activity() {
             readTimeout = 8000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.7")
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
         }
 
         val bytes = try {
