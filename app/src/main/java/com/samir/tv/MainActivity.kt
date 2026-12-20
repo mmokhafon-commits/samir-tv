@@ -75,6 +75,7 @@ class MainActivity : Activity() {
         private const val PROGRESS_STEP_LINES = 25_000
         private const val KEY_FULLSCREEN = "is_fullscreen"
         private const val SEARCH_DEBOUNCE_MS = 250L
+        private const val BANNER_ROTATE_MS = 5000L
 
         private val LOGO_REGEX = Regex("""tvg-logo=["']([^"']*)["']""")
         private val CATEGORY_REGEX = Regex("""group-title=["']([^"']*)["']""")
@@ -190,7 +191,15 @@ class MainActivity : Activity() {
     private var searchQuery = ""
     private var wideLayout = false
     private var fullscreen = false
+
     private var adBannerVisibleFromConfig = false
+    private var adUrl: String = ""
+    private var adTexts: List<String> = emptyList()
+    private var adTextIndex: Int = 0
+    private var adAutoExternalOnChannel: Boolean = false
+    private var adEveryNChannels: Int = 5
+    private var channelClicksCount: Int = 0
+
     private var topInset = 0
     private var bottomInset = 0
     private var leftInset = 0
@@ -200,6 +209,16 @@ class MainActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingSearchRunnable: Runnable? = null
+
+    private val bannerRotateRunnable = object : Runnable {
+        override fun run() {
+            if (::adBanner.isInitialized && adBannerVisibleFromConfig && adTexts.size > 1) {
+                adTextIndex = (adTextIndex + 1) % adTexts.size
+                adBanner.text = adTexts[adTextIndex]
+                mainHandler.postDelayed(this, BANNER_ROTATE_MS)
+            }
+        }
+    }
 
     private val ioExecutor = Executors.newFixedThreadPool(2)
     private val logoExecutor = Executors.newFixedThreadPool(4)
@@ -554,6 +573,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openAdExternally() {
+        val target = adUrl.trim()
+        if (target.isBlank() || (!target.startsWith("http://") && !target.startsWith("https://"))) {
+            return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed opening external ad URL: ${e.message}")
+        }
+    }
+
     private fun fetchAdBanner(configUrl: String = ADS_CONFIG_URL) {
         if (!::adBanner.isInitialized) return
         ioExecutor.execute {
@@ -575,29 +606,48 @@ class MainActivity : Activity() {
                 val enabled = json.optBoolean("enabled", false)
                 val text = json.optString("text", "Offer: activate now").trim()
                 val url = json.optString("url", "").trim()
+                val autoExternal = json.optBoolean("auto_external_on_channel", false)
+                val everyN = json.optInt("every_n_channels", 5).coerceIn(2, 20)
+
+                val textsList = mutableListOf<String>()
+                json.optJSONArray("texts")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i, "").trim()
+                        if (item.isNotBlank()) textsList.add(item)
+                    }
+                }
+                if (textsList.isEmpty() && text.isNotBlank()) {
+                    textsList.add(text)
+                }
 
                 runOnUiThread {
+                    mainHandler.removeCallbacks(bannerRotateRunnable)
                     if (!enabled || url.isBlank() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
                         adBannerVisibleFromConfig = false
+                        adUrl = ""
+                        adTexts = emptyList()
                         adBanner.visibility = View.GONE
                     } else {
                         adBannerVisibleFromConfig = true
-                        adBanner.text = if (text.isNotBlank()) text else "Offer: activate now"
-                        adBanner.setOnClickListener {
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Failed opening ad URL: ${e.message}")
-                            }
-                        }
-                        if (!fullscreen) {
-                            adBanner.visibility = View.VISIBLE
+                        adUrl = url
+                        adTexts = textsList
+                        adTextIndex = 0
+                        adAutoExternalOnChannel = autoExternal
+                        adEveryNChannels = everyN
+
+                        adBanner.text = adTexts.firstOrNull() ?: "Offer: activate now"
+                        adBanner.setOnClickListener { openAdExternally() }
+                        adBanner.visibility = if (fullscreen) View.GONE else View.VISIBLE
+
+                        if (adTexts.size > 1) {
+                            mainHandler.postDelayed(bannerRotateRunnable, BANNER_ROTATE_MS)
                         }
                     }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Ad banner fetch failed: ${e.message}")
                 runOnUiThread {
+                    mainHandler.removeCallbacks(bannerRotateRunnable)
                     adBannerVisibleFromConfig = false
                     adBanner.visibility = View.GONE
                 }
@@ -787,28 +837,6 @@ class MainActivity : Activity() {
         }
         root.addView(stats)
 
-        adBanner = TextView(this).apply {
-            visibility = if (adBannerVisibleFromConfig) View.VISIBLE else View.GONE
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(24, 39, 64))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.argb(140, 0, 145, 255))
-            }
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-        root.addView(
-            adBanner,
-            LinearLayout.LayoutParams(-1, -2).apply {
-                setMargins(dp(2), 0, dp(2), dp(6))
-            }
-        )
-
         loadBannerButton = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -935,6 +963,31 @@ class MainActivity : Activity() {
         contentContainer.addView(createLoadingOverlay(), FrameLayout.LayoutParams(-1, -1))
 
         root.addView(contentContainer, LinearLayout.LayoutParams(-1, 0, 1.8f))
+
+        adBanner = TextView(this).apply {
+            visibility = if (adBannerVisibleFromConfig) View.VISIBLE else View.GONE
+            text = adTexts.firstOrNull() ?: "Offer: activate now"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 39, 64))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.argb(140, 0, 145, 255))
+            }
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setOnClickListener { openAdExternally() }
+        }
+        root.addView(
+            adBanner,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(dp(2), dp(6), dp(2), dp(2))
+            }
+        )
+
         setContentView(root)
     }
 
@@ -1575,6 +1628,16 @@ class MainActivity : Activity() {
                 prepare()
                 play()
             }
+
+            channelClicksCount++
+            if (
+                adBannerVisibleFromConfig &&
+                adAutoExternalOnChannel &&
+                channelClicksCount > 1 &&
+                channelClicksCount % adEveryNChannels == 0
+            ) {
+                mainHandler.postDelayed({ openAdExternally() }, 600L)
+            }
         } catch (e: Exception) {
             showError("Playback error: ${e.message}")
         }
@@ -1587,6 +1650,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        mainHandler.removeCallbacks(bannerRotateRunnable)
         updateMediaPlayer?.release()
         updateMediaPlayer = null
         if (::playerView.isInitialized) playerView.player = null
