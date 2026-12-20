@@ -1,6 +1,5 @@
 package com.samir.tv
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.ActivityInfo
@@ -32,7 +31,6 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.view.animation.LinearInterpolator
 import android.widget.*
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -173,9 +171,6 @@ class MainActivity : Activity() {
     private lateinit var progressTrack: FrameLayout
     private lateinit var progressFill: View
     private lateinit var overlayLabel: TextView
-    private var progressAnimator: ValueAnimator? = null
-    private var hideOverlayRunnable: Runnable? = null
-    private var currentProgressFraction = 0f
 
     private var player: ExoPlayer? = null
     private var channels: MutableList<Channel> = mutableListOf()
@@ -379,61 +374,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showBarLoading(visible: Boolean) {
-        if (!::loadingOverlay.isInitialized) return
-        hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
-        hideOverlayRunnable = null
-
-        if (visible) {
-            loadingOverlay.visibility = View.VISIBLE
-            setProgressFraction(0.08f, animate = false)
-            progressAnimator?.cancel()
-            progressAnimator = ValueAnimator.ofFloat(currentProgressFraction, 0.92f).apply {
-                duration = 9000L
-                interpolator = LinearInterpolator()
-                addUpdateListener { anim ->
-                    val v = anim.animatedValue as? Float ?: return@addUpdateListener
-                    setProgressFraction(v, animate = false)
-                }
-                start()
-            }
-        } else {
-            progressAnimator?.cancel()
-            progressAnimator = null
-            loadingOverlay.visibility = View.GONE
-            setProgressFraction(0f, animate = false)
-        }
-    }
-
-    private fun finishBarLoading(onComplete: () -> Unit) {
-        if (!::loadingOverlay.isInitialized || loadingOverlay.visibility != View.VISIBLE) {
-            onComplete()
-            return
-        }
-        hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
-        progressAnimator?.cancel()
-        progressAnimator = ValueAnimator.ofFloat(currentProgressFraction, 1f).apply {
-            duration = 250L
-            interpolator = LinearInterpolator()
-            addUpdateListener { anim ->
-                val v = anim.animatedValue as? Float ?: return@addUpdateListener
-                setProgressFraction(v, animate = false)
-            }
-            start()
-        }
-        val task = Runnable {
-            loadingOverlay.visibility = View.GONE
-            setProgressFraction(0f, animate = false)
-            onComplete()
-        }
-        hideOverlayRunnable = task
-        mainHandler.postDelayed(task, 270L)
-    }
-
-    private fun setProgressFraction(fraction: Float, animate: Boolean) {
+    private fun setBarProgress(fraction: Float) {
+        if (!::progressTrack.isInitialized || !::progressFill.isInitialized) return
         val clamped = fraction.coerceIn(0f, 1f)
-        currentProgressFraction = clamped
-        val applyWidth = {
+        progressTrack.post {
             val totalWidth = progressTrack.width
             if (totalWidth > 0) {
                 val innerPad = dp(4)
@@ -446,11 +390,12 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (animate && progressTrack.width > 0) {
-            progressTrack.post(applyWidth)
-        } else {
-            applyWidth()
-        }
+    }
+
+    private fun showBarLoading(visible: Boolean) {
+        if (!::loadingOverlay.isInitialized) return
+        loadingOverlay.visibility = if (visible) View.VISIBLE else View.GONE
+        setBarProgress(if (visible) 0.12f else 0f)
     }
 
     private fun exitFullscreenButtonBackground(): GradientDrawable =
@@ -1095,7 +1040,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.6")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.7")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -1105,16 +1050,21 @@ class MainActivity : Activity() {
                 }
 
                 val result = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    parsePlaylist(reader, MAX_PARSE_CHANNELS) { _, _ -> }
+                    parsePlaylist(reader, MAX_PARSE_CHANNELS) { count, _ ->
+                        val frac = (count.toFloat() / MAX_PARSE_CHANNELS.toFloat()).coerceIn(0.15f, 0.85f)
+                        runOnUiThread { setBarProgress(frac) }
+                    }
                 }
 
                 if (result.isEmpty()) {
                     throw IOException("No channels found in playlist.")
                 }
 
+                runOnUiThread { setBarProgress(0.92f) }
                 saveCachedChannels(result)
 
                 runOnUiThread {
+                    setBarProgress(1f)
                     selectedCategory = "All Channels"
                     searchQuery = ""
                     if (::searchBox.isInitialized) searchBox.setText("")
@@ -1123,7 +1073,7 @@ class MainActivity : Activity() {
                     status.text = "READY (${channels.size})"
                     loadingPlaylist.set(false)
                     updateLoadBannerState(loading = false, hasChannels = true)
-                    finishBarLoading {}
+                    showBarLoading(false)
                 }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread {
@@ -1311,7 +1261,7 @@ class MainActivity : Activity() {
             readTimeout = 8000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.6")
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.7")
         }
 
         val bytes = try {
@@ -1467,8 +1417,6 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
-        progressAnimator?.cancel()
         pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
         if (::playerView.isInitialized) playerView.player = null
         player?.release()
