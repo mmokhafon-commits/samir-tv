@@ -12,10 +12,13 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Log
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
@@ -36,6 +39,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class Channel(
     val name: String,
@@ -47,6 +51,8 @@ data class Channel(
 class MainActivity : Activity() {
 
     companion object {
+        private const val TAG = "SAMIR_TV"
+        private const val LOGO_TAG = "SAMIR_LOGO"
         private const val ACTIVATION_CODE = "test1"
         private const val SERVER_URL =
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
@@ -55,9 +61,22 @@ class MainActivity : Activity() {
         private const val MAX_CACHE_CHANNELS = 60_000
         private const val PROGRESS_STEP_LINES = 25_000
         private const val KEY_FULLSCREEN = "is_fullscreen"
+        private const val SEARCH_DEBOUNCE_MS = 250L
 
         private val LOGO_REGEX = Regex("""tvg-logo=["']([^"']*)["']""")
         private val CATEGORY_REGEX = Regex("""group-title=["']([^"']*)["']""")
+
+        private val PRIORITY_CATEGORIES = listOf(
+            "All Channels",
+            "Sports",
+            "Movies",
+            "Series",
+            "Spanish",
+            "French",
+            "Arabic",
+            "News",
+            "Kids"
+        )
     }
 
     private lateinit var root: LinearLayout
@@ -80,7 +99,15 @@ class MainActivity : Activity() {
     private var searchQuery = ""
     private var wideLayout = false
     private var fullscreen = false
+    private var topInset = 0
+    private var bottomInset = 0
+    private var leftInset = 0
+    private var rightInset = 0
     private val loadingPlaylist = AtomicBoolean(false)
+    private val filterGeneration = AtomicInteger(0)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingSearchRunnable: Runnable? = null
 
     private val ioExecutor = Executors.newFixedThreadPool(2)
     private val logoExecutor = Executors.newFixedThreadPool(4)
@@ -141,6 +168,7 @@ class MainActivity : Activity() {
         }
 
         createInterface()
+        setupInsetsListener()
         if (fullscreen) {
             applyFullscreenUi(true)
         }
@@ -164,10 +192,57 @@ class MainActivity : Activity() {
             wideLayout = newWide
             val existingChannels = channels.toMutableList()
             createInterface()
+            setupInsetsListener()
             if (existingChannels.isNotEmpty()) {
                 setChannelsData(existingChannels)
             }
         }
+    }
+
+    private fun setupInsetsListener() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(
+                    WindowInsets.Type.statusBars() or
+                        WindowInsets.Type.navigationBars() or
+                        WindowInsets.Type.displayCutout()
+                )
+                leftInset = bars.left
+                topInset = bars.top
+                rightInset = bars.right
+                bottomInset = bars.bottom
+                applyRootPadding()
+                insets
+            }
+            root.requestApplyInsets()
+        } else {
+            @Suppress("DEPRECATION")
+            root.setOnApplyWindowInsetsListener { _, insets ->
+                leftInset = insets.systemWindowInsetLeft
+                topInset = insets.systemWindowInsetTop
+                rightInset = insets.systemWindowInsetRight
+                bottomInset = insets.systemWindowInsetBottom
+                applyRootPadding()
+                insets
+            }
+            root.requestApplyInsets()
+        }
+    }
+
+    private fun applyRootPadding() {
+        if (fullscreen) {
+            root.setPadding(0, 0, 0, 0)
+            return
+        }
+        val extraTop = dp(10)
+        val extraBottom = dp(14)
+        val sidePad = dp(12)
+        root.setPadding(
+            maxOf(sidePad, leftInset + dp(4)),
+            topInset + extraTop,
+            maxOf(sidePad, rightInset + dp(4)),
+            bottomInset + extraBottom
+        )
     }
 
     private fun rounded(color: Int, radius: Int = 12): GradientDrawable =
@@ -190,10 +265,42 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun inferCategory(rawCategory: String, name: String, url: String): String {
+        val cleaned = rawCategory.trim()
+        if (cleaned.isNotBlank() && !cleaned.equals("Other", ignoreCase = true)) {
+            return cleaned
+        }
+
+        val haystack = "$name $url".lowercase()
+        return when {
+            haystack.contains("/series/") || haystack.contains(" s0") || haystack.contains(" e0") -> "Series"
+            haystack.contains("/movie/") || haystack.contains("vod") || haystack.contains("4k movie") -> "Movies"
+            listOf("bein", "sport", "dazn", "laliga", "champions", "ufc", "nba", "ssc", "arena").any { haystack.contains(it) } -> "Sports"
+            listOf("es ", "es-", "spain", "españa", "movistar", "gol ").any { haystack.contains(it) } -> "Spanish"
+            listOf("fr ", "fr-", "france", "tf1", "canal+", "rmc", "m6").any { haystack.contains(it) } -> "French"
+            listOf("ar ", "ar-", "mbc", "rotana", "osn", "aljazeera", "ma ", "morocco", "tn ", "dz ").any { haystack.contains(it) } -> "Arabic"
+            listOf("news", "cnn", "bbc", "sky news", "france 24").any { haystack.contains(it) } -> "News"
+            listOf("kids", "cartoon", "disney", "nick", "spacetoon").any { haystack.contains(it) } -> "Kids"
+            else -> "Other"
+        }
+    }
+
+    private fun sortCategories(raw: Collection<String>): List<String> {
+        val distinct = raw.filter { it.isNotBlank() && it != "All Channels" }.distinct()
+        val ordered = mutableListOf("All Channels")
+        for (p in PRIORITY_CATEGORIES) {
+            if (p != "All Channels" && distinct.contains(p)) {
+                ordered.add(p)
+            }
+        }
+        val remaining = distinct.filterNot { ordered.contains(it) }.sorted()
+        ordered.addAll(remaining)
+        return ordered
+    }
+
     private fun setChannelsData(list: MutableList<Channel>) {
         channels = list
-        categoriesCache = listOf("All Channels") +
-            channels.asSequence().map { it.category }.distinct().sorted().toList()
+        categoriesCache = sortCategories(channels.map { it.category })
         if (selectedCategory !in categoriesCache) {
             selectedCategory = "All Channels"
         }
@@ -203,7 +310,7 @@ class MainActivity : Activity() {
     private fun createInterface() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(8))
+            setPadding(dp(12), dp(28), dp(12), dp(24))
             setBackgroundColor(bg)
         }
 
@@ -316,7 +423,7 @@ class MainActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = rounded(panel, 14)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(10))
         }
 
         if (wideLayout) {
@@ -372,7 +479,7 @@ class MainActivity : Activity() {
                 val child = root.getChildAt(i)
                 child.visibility = if (child === playerView) View.VISIBLE else View.GONE
             }
-            root.setPadding(0, 0, 0, 0)
+            applyRootPadding()
             playerView.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
             fullscreenButton.text = "×"
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -384,7 +491,7 @@ class MainActivity : Activity() {
 
     private fun restoreNormalScreen() {
         fullscreen = false
-        root.setPadding(dp(12), dp(6), dp(12), dp(8))
+        applyRootPadding()
         for (i in 0 until root.childCount) {
             root.getChildAt(i).visibility = View.VISIBLE
         }
@@ -473,7 +580,7 @@ class MainActivity : Activity() {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                         searchQuery = s?.toString()?.trim() ?: ""
-                        renderChannelItems()
+                        scheduleChannelFilter()
                     }
                     override fun afterTextChanged(s: Editable?) {}
                 })
@@ -488,6 +595,8 @@ class MainActivity : Activity() {
             isClickable = true
             isFocusable = true
             itemsCanFocus = false
+            clipToPadding = false
+            setPadding(0, dp(4), 0, dp(16))
         }
 
         channelAdapter = ChannelAdapter()
@@ -498,6 +607,13 @@ class MainActivity : Activity() {
 
         panelLayout.addView(channelList, LinearLayout.LayoutParams(-1, 0, 1f))
         return panelLayout
+    }
+
+    private fun scheduleChannelFilter() {
+        pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable { renderChannelItemsAsync() }
+        pendingSearchRunnable = runnable
+        mainHandler.postDelayed(runnable, SEARCH_DEBOUNCE_MS)
     }
 
     private fun showError(message: String) {
@@ -523,7 +639,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.5")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.8")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -582,7 +698,7 @@ class MainActivity : Activity() {
         val result = ArrayList<Channel>(minOf(maxChannels, 4096))
         var name = ""
         var logo = ""
-        var category = "Other"
+        var rawCategory = ""
         var lineCount = 0
         var reachedLimit = false
 
@@ -593,10 +709,10 @@ class MainActivity : Activity() {
             if (value.startsWith("#EXTINF", true)) {
                 name = value.substringAfterLast(",", "Unknown").trim()
                 logo = LOGO_REGEX.find(value)?.groupValues?.get(1).orEmpty()
-                category = CATEGORY_REGEX.find(value)?.groupValues?.get(1)
-                    ?.takeIf { it.isNotBlank() } ?: "Other"
+                rawCategory = CATEGORY_REGEX.find(value)?.groupValues?.get(1).orEmpty()
             } else if (value.startsWith("http://") || value.startsWith("https://")) {
                 if (name.isNotBlank()) {
+                    val category = inferCategory(rawCategory, name, value)
                     result.add(Channel(name, logo, category, value))
                     if (result.size >= maxChannels) {
                         reachedLimit = true
@@ -605,7 +721,7 @@ class MainActivity : Activity() {
                 }
                 name = ""
                 logo = ""
-                category = "Other"
+                rawCategory = ""
             }
 
             if (lineCount % PROGRESS_STEP_LINES == 0) {
@@ -646,14 +762,11 @@ class MainActivity : Activity() {
                     if (result.size >= MAX_CACHE_CHANNELS) break
                     val parts = line.split('\t')
                     if (parts.size >= 4) {
-                        result.add(
-                            Channel(
-                                name = parts[0],
-                                logo = parts[1],
-                                category = parts[2].ifBlank { "Other" },
-                                url = parts[3]
-                            )
-                        )
+                        val name = parts[0]
+                        val logo = parts[1]
+                        val url = parts[3]
+                        val category = inferCategory(parts[2], name, url)
+                        result.add(Channel(name, logo, category, url))
                     }
                 }
             }
@@ -695,18 +808,33 @@ class MainActivity : Activity() {
             categoryBar.addView(button, params)
         }
 
-        renderChannelItems()
+        renderChannelItemsAsync()
     }
 
-    private fun renderChannelItems() {
+    private fun renderChannelItemsAsync() {
+        val snapshot = channels.toList()
+        val category = selectedCategory
         val query = searchQuery
-        channelsForDisplay = channels.filter { channel ->
-            val catOk = selectedCategory == "All Channels" || channel.category == selectedCategory
-            val qOk = query.isBlank() || channel.name.contains(query, ignoreCase = true)
-            catOk && qOk
+        val gen = filterGeneration.incrementAndGet()
+
+        ioExecutor.execute {
+            val filtered = ArrayList<Channel>(if (query.isBlank()) 2048 else 512)
+            for (channel in snapshot) {
+                val catOk = category == "All Channels" || channel.category == category
+                if (!catOk) continue
+                val qOk = query.isBlank() || channel.name.contains(query, ignoreCase = true)
+                if (qOk) {
+                    filtered.add(channel)
+                }
+            }
+
+            runOnUiThread {
+                if (gen != filterGeneration.get()) return@runOnUiThread
+                channelsForDisplay = filtered
+                channelAdapter.notifyDataSetChanged()
+                updateStats()
+            }
         }
-        channelAdapter.notifyDataSetChanged()
-        updateStats()
     }
 
     private fun updateStats() {
@@ -723,10 +851,15 @@ class MainActivity : Activity() {
             readTimeout = 8000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.5")
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.8")
         }
 
         val bytes = try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.w(LOGO_TAG, "HTTP $code for $url")
+                return null
+            }
             conn.inputStream.use { it.readBytes() }
         } finally {
             conn.disconnect()
@@ -736,7 +869,10 @@ class MainActivity : Activity() {
 
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            Log.w(LOGO_TAG, "Unsupported image format for $url")
+            return null
+        }
 
         var sample = 1
         while (boundsOpts.outWidth / sample > reqSize * 2 || boundsOpts.outHeight / sample > reqSize * 2) {
@@ -748,30 +884,32 @@ class MainActivity : Activity() {
     }
 
     private fun loadLogo(url: String, imageView: ImageView) {
-        imageView.tag = url
-        if (url.isBlank()) {
-            imageView.setImageDrawable(null)
+        val cleanUrl = url.trim()
+        imageView.tag = cleanUrl
+        if (cleanUrl.isBlank() || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
+            imageView.setImageDrawable(rounded(panel, 8))
             return
         }
 
-        logoCache.get(url)?.let {
+        logoCache.get(cleanUrl)?.let {
             imageView.setImageBitmap(it)
             return
         }
 
-        imageView.setImageDrawable(null)
+        imageView.setImageDrawable(rounded(panel, 8))
 
         val targetSize = dp(42)
         logoExecutor.execute {
             try {
-                val bitmap = decodeSampledBitmap(url, targetSize) ?: return@execute
-                logoCache.put(url, bitmap)
+                val bitmap = decodeSampledBitmap(cleanUrl, targetSize) ?: return@execute
+                logoCache.put(cleanUrl, bitmap)
                 runOnUiThread {
-                    if (imageView.tag == url) {
+                    if (imageView.tag == cleanUrl) {
                         imageView.setImageBitmap(bitmap)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(LOGO_TAG, "Failed $cleanUrl: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
     }
@@ -866,11 +1004,13 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        pendingSearchRunnable?.let { mainHandler.removeCallbacks(it) }
         if (::playerView.isInitialized) playerView.player = null
         player?.release()
         player = null
         ioExecutor.shutdownNow()
         logoExecutor.shutdownNow()
+        Log.d(TAG, "MainActivity destroyed")
         super.onDestroy()
     }
 }
