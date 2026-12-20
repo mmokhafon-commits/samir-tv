@@ -67,7 +67,7 @@ class MainActivity : Activity() {
         private const val SERVER_URL =
             "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
         private const val WHATSAPP_URL = "https://wa.me/32492865905"
-        private const val WHATSAPP_LABEL = "Contact sur WhatsApp : +32492865905"
+        private const val WHATSAPP_LABEL = "Contact sur WhatsApp"
 
         private const val MAX_PARSE_CHANNELS = 1_000_000
         private const val MAX_CACHE_CHANNELS = 1_000_000
