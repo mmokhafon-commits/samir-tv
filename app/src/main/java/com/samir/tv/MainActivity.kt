@@ -3,12 +3,14 @@ package com.samir.tv
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
@@ -18,6 +20,8 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.*
 import androidx.media3.common.MediaItem
@@ -50,6 +54,7 @@ class MainActivity : Activity() {
         private const val MAX_PARSE_CHANNELS = 1_000_000
         private const val MAX_CACHE_CHANNELS = 60_000
         private const val PROGRESS_STEP_LINES = 25_000
+        private const val KEY_FULLSCREEN = "is_fullscreen"
 
         private val LOGO_REGEX = Regex("""tvg-logo=["']([^"']*)["']""")
         private val CATEGORY_REGEX = Regex("""group-title=["']([^"']*)["']""")
@@ -109,6 +114,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        fullscreen = savedInstanceState?.getBoolean(KEY_FULLSCREEN, false) ?: false
+
         val cfg = resources.configuration
         wideLayout = cfg.screenWidthDp >= 600 || cfg.screenWidthDp > cfg.screenHeightDp
 
@@ -134,11 +141,32 @@ class MainActivity : Activity() {
         }
 
         createInterface()
+        if (fullscreen) {
+            applyFullscreenUi(true)
+        }
 
         if (prefs.getBoolean("activated", false)) {
             openApplication()
         } else {
             showActivationDialog()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_FULLSCREEN, fullscreen)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val newWide = newConfig.screenWidthDp >= 600 || newConfig.screenWidthDp > newConfig.screenHeightDp
+        if (!fullscreen && newWide != wideLayout) {
+            wideLayout = newWide
+            val existingChannels = channels.toMutableList()
+            createInterface()
+            if (existingChannels.isNotEmpty()) {
+                setChannelsData(existingChannels)
+            }
         }
     }
 
@@ -335,15 +363,20 @@ class MainActivity : Activity() {
 
     private fun toggleFullscreen() {
         fullscreen = !fullscreen
-        if (fullscreen) {
+        applyFullscreenUi(fullscreen)
+    }
+
+    private fun applyFullscreenUi(enable: Boolean) {
+        if (enable) {
             for (i in 0 until root.childCount) {
                 val child = root.getChildAt(i)
                 child.visibility = if (child === playerView) View.VISIBLE else View.GONE
             }
+            root.setPadding(0, 0, 0, 0)
             playerView.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
             fullscreenButton.text = "×"
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            setSystemBarsVisible(false)
         } else {
             restoreNormalScreen()
         }
@@ -351,6 +384,7 @@ class MainActivity : Activity() {
 
     private fun restoreNormalScreen() {
         fullscreen = false
+        root.setPadding(dp(12), dp(6), dp(12), dp(8))
         for (i in 0 until root.childCount) {
             root.getChildAt(i).visibility = View.VISIBLE
         }
@@ -359,7 +393,27 @@ class MainActivity : Activity() {
         }
         fullscreenButton.text = "⛶"
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        setSystemBarsVisible(true)
+    }
+
+    private fun setSystemBarsVisible(visible: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val controller = window.insetsController ?: return
+            if (visible) {
+                controller.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            } else {
+                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if (visible) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            } else {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
+        }
     }
 
     @Deprecated("Deprecated in Android")
@@ -469,7 +523,7 @@ class MainActivity : Activity() {
                     readTimeout = 90000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.4")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.5")
                     setRequestProperty("Accept", "*/*")
                 }
 
@@ -664,36 +718,33 @@ class MainActivity : Activity() {
     }
 
     private fun decodeSampledBitmap(url: String, reqSize: Int): Bitmap? {
-        val boundsConn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
             instanceFollowRedirects = true
-        }
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        try {
-            boundsConn.inputStream.use { BitmapFactory.decodeStream(it, null, opts) }
-        } finally {
-            boundsConn.disconnect()
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/1.5")
         }
 
-        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+        val bytes = try {
+            conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+
+        if (bytes.isEmpty()) return null
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
 
         var sample = 1
-        while (opts.outWidth / sample > reqSize * 2 || opts.outHeight / sample > reqSize * 2) {
+        while (boundsOpts.outWidth / sample > reqSize * 2 || boundsOpts.outHeight / sample > reqSize * 2) {
             sample *= 2
         }
 
-        val decodeConn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 8000
-            instanceFollowRedirects = true
-        }
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return try {
-            decodeConn.inputStream.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-        } finally {
-            decodeConn.disconnect()
-        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
     private fun loadLogo(url: String, imageView: ImageView) {
