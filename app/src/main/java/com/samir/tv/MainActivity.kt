@@ -22,6 +22,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -49,12 +50,14 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.UnknownHostException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPInputStream
 import kotlin.math.abs
 
 data class Channel(
@@ -77,12 +80,9 @@ class MainActivity : Activity() {
 
         private const val MAX_PARSE_CHANNELS = 1_000_000
         private const val MAX_CACHE_CHANNELS = 1_000_000
-        private const val PROGRESS_STEP_LINES = 25_000
+        private const val PROGRESS_STEP_LINES = 50_000
         private const val KEY_FULLSCREEN = "is_fullscreen"
-        private const val SEARCH_DEBOUNCE_MS = 40L
-
-        private val LOGO_REGEX = Regex("""tvg-logo=["']([^"']*)["']""")
-        private val CATEGORY_REGEX = Regex("""group-title=["']([^"']*)["']""")
+        private const val SEARCH_DEBOUNCE_MS = 160L
 
         private val PANEL_BOUQUETS = listOf(
             "ARABIC SPORTS",
@@ -1090,7 +1090,7 @@ class MainActivity : Activity() {
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                        searchQuery = s?.toString()?.trimStart() ?: ""
+                        searchQuery = s?.toString()?.trim() ?: ""
                         scheduleChannelFilter()
                     }
                     override fun afterTextChanged(s: Editable?) {}
@@ -1169,6 +1169,7 @@ class MainActivity : Activity() {
             requestMethod = "GET"
             setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
             setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept-Encoding", "gzip")
         }
         try {
             directConn.connect()
@@ -1190,6 +1191,7 @@ class MainActivity : Activity() {
                 setRequestProperty("Host", host)
                 setRequestProperty("User-Agent", "Mozilla/5.0 SAMIR-TV/2.4")
                 setRequestProperty("Accept", "*/*")
+                setRequestProperty("Accept-Encoding", "gzip")
                 connect()
             }
         }
@@ -1218,8 +1220,15 @@ class MainActivity : Activity() {
                     throw IOException("HTTP $code: ${connection.responseMessage}")
                 }
 
+                val bufferedNet = BufferedInputStream(connection.inputStream, 131072)
+                val decodedStream = if ("gzip".equals(connection.contentEncoding, ignoreCase = true)) {
+                    GZIPInputStream(bufferedNet, 131072)
+                } else {
+                    bufferedNet
+                }
+
                 var reachedLimit = false
-                val result = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val result = BufferedReader(InputStreamReader(decodedStream, Charsets.UTF_8), 131072).use { reader ->
                     parsePlaylist(reader, MAX_PARSE_CHANNELS) { count, capped ->
                         reachedLimit = capped
                         val pct = ((count.toFloat() / MAX_PARSE_CHANNELS) * 100f).toInt().coerceIn(5, 85)
@@ -1288,26 +1297,44 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun extractAttrFast(line: String, key: String): String {
+        val marker = "$key=\""
+        var start = line.indexOf(marker)
+        if (start == -1) {
+            val singleMarker = "$key='"
+            start = line.indexOf(singleMarker)
+            if (start == -1) return ""
+            val valueStart = start + singleMarker.length
+            val end = line.indexOf('\'', valueStart)
+            return if (end != -1) line.substring(valueStart, end) else ""
+        }
+        val valueStart = start + marker.length
+        val end = line.indexOf('"', valueStart)
+        return if (end != -1) line.substring(valueStart, end) else ""
+    }
+
     private fun parsePlaylist(
         reader: BufferedReader,
         maxChannels: Int,
         onProgress: (Int, Boolean) -> Unit
     ): MutableList<Channel> {
-        val result = ArrayList<Channel>(minOf(maxChannels, 4096))
+        val result = ArrayList<Channel>(minOf(maxChannels, 16384))
         var name = ""
         var logo = ""
         var rawCategory = ""
         var lineCount = 0
         var reachedLimit = false
+        var lastUiMs = 0L
 
         for (line in reader.lineSequence()) {
             lineCount++
             val value = line.trim()
 
             if (value.startsWith("#EXTINF", true)) {
-                name = value.substringAfterLast(",", "Unknown").trim()
-                logo = LOGO_REGEX.find(value)?.groupValues?.get(1).orEmpty()
-                rawCategory = CATEGORY_REGEX.find(value)?.groupValues?.get(1).orEmpty()
+                val commaIdx = value.lastIndexOf(',')
+                name = if (commaIdx != -1) value.substring(commaIdx + 1).trim() else "Unknown"
+                logo = extractAttrFast(value, "tvg-logo")
+                rawCategory = extractAttrFast(value, "group-title")
             } else if (value.startsWith("http://") || value.startsWith("https://")) {
                 if (name.isNotBlank()) {
                     val category = inferCategory(rawCategory, name, value, fromCache = false)
@@ -1323,12 +1350,16 @@ class MainActivity : Activity() {
             }
 
             if (lineCount % PROGRESS_STEP_LINES == 0) {
-                onProgress(result.size, reachedLimit)
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUiMs >= 400L) {
+                    lastUiMs = now
+                    onProgress(result.size, reachedLimit)
+                }
             }
         }
 
-        if (reachedLimit) {
-            onProgress(result.size, true)
+        if (reachedLimit || result.isNotEmpty()) {
+            onProgress(result.size, reachedLimit)
         }
         return result
     }
@@ -1336,7 +1367,7 @@ class MainActivity : Activity() {
     private fun saveCachedChannels(list: List<Channel>) {
         try {
             val tempFile = File(filesDir, "samir_channels_cache.tmp")
-            DataOutputStream(BufferedOutputStream(tempFile.outputStream(), 65536)).use { out ->
+            DataOutputStream(BufferedOutputStream(tempFile.outputStream(), 131072)).use { out ->
                 val count = minOf(list.size, MAX_CACHE_CHANNELS)
                 out.writeInt(count)
                 for (i in 0 until count) {
@@ -1356,7 +1387,7 @@ class MainActivity : Activity() {
     private fun readCachedChannels(): MutableList<Channel> {
         if (cacheFile.exists()) {
             try {
-                DataInputStream(BufferedInputStream(cacheFile.inputStream(), 65536)).use { inp ->
+                DataInputStream(BufferedInputStream(cacheFile.inputStream(), 131072)).use { inp ->
                     val count = inp.readInt().coerceIn(0, MAX_CACHE_CHANNELS)
                     val result = ArrayList<Channel>(count)
                     for (i in 0 until count) {
@@ -1434,7 +1465,7 @@ class MainActivity : Activity() {
     private fun renderChannelItemsAsync() {
         val snapshot = channels.toList()
         val category = selectedCategory
-        val query = searchQuery
+        val query = searchQuery.trim()
         val gen = filterGeneration.incrementAndGet()
 
         ioExecutor.execute {
@@ -1445,7 +1476,9 @@ class MainActivity : Activity() {
                     for (channel in snapshot) {
                         val catOk = category == "All Channels" || channel.category == category
                         if (!catOk) continue
-                        val qOk = query.isBlank() || channel.name.startsWith(query, ignoreCase = true)
+                        val qOk = query.isBlank() ||
+                            channel.name.contains(query, ignoreCase = true) ||
+                            channel.category.contains(query, ignoreCase = true)
                         if (qOk) add(channel)
                     }
                 }
