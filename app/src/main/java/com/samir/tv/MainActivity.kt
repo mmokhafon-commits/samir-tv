@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.Bitmap
@@ -46,8 +47,8 @@ class MainActivity : Activity() {
     companion object {
         private const val ACTIVATION_CODE = "test1"
 
-        private const val SERVER_URL =
-            "http://samirvtpi.xyz/get.php?username=EQMW7Q3&password=ZDQUPR0&type=m3u&output=mpegts"
+        // ضع رابط السيرفر الحالي مكان النص التالي
+        private const val SERVER_URL = "ضع_رابط_السيرفر_الحالي_هنا"
 
         private const val CACHE_MAGIC = 20261220
     }
@@ -144,6 +145,15 @@ class MainActivity : Activity() {
         }
     }
 
+    // لا نعيد إنشاء النشاط عند تدوير الهاتف
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+
+        if (fullscreen) {
+            applyImmersiveMode()
+        }
+    }
+
     private fun rounded(color: Int, radius: Int = 12): GradientDrawable {
         return GradientDrawable().apply {
             setColor(color)
@@ -151,7 +161,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // STARTUP: READ CACHE IN BACKGROUND
     private fun openApplication() {
         status.text = "LOADING SAVED CHANNELS..."
 
@@ -431,30 +440,62 @@ class MainActivity : Activity() {
         return panelLayout
     }
 
+    // نظام ملء الشاشة بضغطة واحدة
     private fun toggleFullscreen() {
-        fullscreen = !fullscreen
-
         if (fullscreen) {
-            for (i in 0 until root.childCount) {
-                val child = root.getChildAt(i)
-                child.visibility =
-                    if (child === playerView) View.VISIBLE else View.GONE
-            }
-
-            playerView.layoutParams =
-                LinearLayout.LayoutParams(-1, 0, 1f)
-
-            fullscreenButton.text = "×"
-            requestedOrientation =
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-        } else {
             restoreNormalScreen()
+            return
         }
+
+        fullscreen = true
+
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            child.visibility =
+                if (child === playerView) View.VISIBLE else View.GONE
+        }
+
+        root.setPadding(0, 0, 0, 0)
+
+        playerView.layoutParams =
+            LinearLayout.LayoutParams(-1, -1)
+
+        fullscreenButton.text = "×"
+
+        applyImmersiveMode()
+
+        requestedOrientation =
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    private fun applyImmersiveMode() {
+        window.decorView.systemUiVisibility =
+            (View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_FULLSCREEN
+        )
     }
 
     private fun restoreNormalScreen() {
         fullscreen = false
+
+        requestedOrientation =
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_VISIBLE
+
+        window.clearFlags(
+            WindowManager.LayoutParams.FLAG_FULLSCREEN
+        )
+
+        root.setPadding(dp(12), dp(6), dp(12), dp(8))
 
         for (i in 0 until root.childCount) {
             root.getChildAt(i).visibility = View.VISIBLE
@@ -466,8 +507,14 @@ class MainActivity : Activity() {
             }
 
         fullscreenButton.text = "⛶"
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+
+        if (hasFocus && fullscreen) {
+            applyImmersiveMode()
+        }
     }
 
     @Deprecated("Deprecated in Android")
@@ -519,7 +566,6 @@ class MainActivity : Activity() {
         errorText.visibility = View.VISIBLE
     }
 
-    // PLAYLIST DOWNLOAD
     private fun loadPlaylist(address: String) {
         if (loadingPlaylist) {
             Toast.makeText(this, "Already updating...", Toast.LENGTH_SHORT).show()
@@ -551,15 +597,12 @@ class MainActivity : Activity() {
 
                 val result = connection.inputStream
                     .bufferedReader(Charsets.UTF_8)
-                    .use { reader ->
-                        parsePlaylist(reader)
-                    }
+                    .use { reader -> parsePlaylist(reader) }
 
                 if (result.isEmpty()) {
                     throw IOException("No channels found.")
                 }
 
-                // Write new cache separately. Keep the old cache if saving fails.
                 saveCachedChannels(result)
 
                 runOnUiThread {
@@ -627,7 +670,6 @@ class MainActivity : Activity() {
         return result
     }
 
-    // BINARY CACHE: WRITE STRINGS ONE BY ONE
     private fun writeString(output: DataOutputStream, value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
         output.writeInt(bytes.size)
@@ -675,7 +717,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // BINARY CACHE: READ STRINGS ONE BY ONE
     private fun readCachedChannels(): MutableList<Channel> {
         val result = mutableListOf<Channel>()
 
@@ -701,9 +742,7 @@ class MainActivity : Activity() {
                     val category = readString(input)
                     val url = readString(input)
 
-                    result.add(
-                        Channel(name, logo, category, url)
-                    )
+                    result.add(Channel(name, logo, category, url))
                 }
             }
         } catch (_: Exception) {
@@ -714,7 +753,6 @@ class MainActivity : Activity() {
         return result
     }
 
-    // SEARCH
     private fun scheduleChannelFilter() {
         pendingSearch?.let { mainHandler.removeCallbacks(it) }
 
@@ -818,7 +856,6 @@ class MainActivity : Activity() {
             "SHOWING ${channelsForDisplay.size}"
     }
 
-    // LOGOS: LIMITED BACKGROUND WORKERS
     private fun loadLogo(url: String, imageView: ImageView) {
         if (url.isBlank()) {
             imageView.setImageDrawable(null)
@@ -849,7 +886,6 @@ class MainActivity : Activity() {
                 }
 
                 if (bitmap != null) {
-                    // Keep the logo cache limited to avoid memory exhaustion.
                     if (logoCache.size > 100) {
                         logoCache.clear()
                     }
@@ -869,7 +905,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private inner class ChannelAdapter : android.widget.BaseAdapter() {
+    private inner class ChannelAdapter : BaseAdapter() {
         override fun getCount() = channelsForDisplay.size
 
         override fun getItem(position: Int) = channelsForDisplay[position]
